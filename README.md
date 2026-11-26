@@ -2,7 +2,7 @@
 
 Free sat nav for Android car head units, that also runs on Android Auto. No ads, no account and no tracking. Made by one person in their spare time, and a lot of it comes from your feedback here and on Reddit.
 
-⬇️ **[Download the latest version](https://github.com/benbishop028-arch/Horizon-Maps/releases/tag/app)**: install the APK, and the app updates itself from then on.
+⬇️ **[Download the latest version](https://github.com/andriniaina/Horizon-Maps/releases/tag/app)**: install the APK, and the app updates itself from then on.
 
 ⚙️ **[Every setting explained](SETTINGS.md)**: what each option in Settings does.
 
@@ -54,7 +54,7 @@ Free sat nav for Android car head units, that also runs on Android Auto. No ads,
 ## Installing
 
 ### On a head unit or phone
-1. Download the APK from the [download page](https://github.com/benbishop028-arch/Horizon-Maps/releases/tag/app) and open it.
+1. Download the APK from the [download page](https://github.com/andriniaina/Horizon-Maps/releases/tag/app) and open it.
 2. Allow installing from unknown sources if it asks.
 3. Open Horizon Nav and follow the setup: location permission, units, and your keys (see below).
 4. For no-signal driving, download your area in **Settings › Offline maps**. "Near you" at the top of Choose an area suggests your region, which is a much smaller download than the whole country.
@@ -143,7 +143,7 @@ No account, no ads and no tracking. The only Horizon Nav server is the one for r
 
 ## 💬 Feedback and bug reports
 
-Bug reports, ideas and screenshots are very welcome, in [GitHub Issues](https://github.com/benbishop028-arch/Horizon-Maps/issues) or on Reddit.
+Bug reports, ideas and screenshots are very welcome, in [GitHub Issues](https://github.com/andriniaina/Horizon-Maps/issues) or on Reddit.
 
 The best way to report a problem: **Settings › About & backup › Feedback or a problem**. It sends a report with your app version and head unit details, which makes it much quicker to fix. Please include it in your issue.
 
@@ -157,7 +157,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what's changed in each version.
 
 A big thank you to the people who have sent code, not just reports:
 
-- **[yurividal](https://github.com/yurividal)**: Android Auto settings that apply straight away, the new speedometer positions and compact style, the split-screen trip bar, and wider Button and Card sizes ([#128](https://github.com/benbishop028-arch/Horizon-Maps/pull/128)); then the search and settings cards, voice search, the routes box and the app's look on the car screen ([#144](https://github.com/benbishop028-arch/Horizon-Maps/pull/144))
+- **[yurividal](https://github.com/yurividal)**: Android Auto settings that apply straight away, the new speedometer positions and compact style, the split-screen trip bar, and wider Button and Card sizes ([#128](https://github.com/andriniaina/Horizon-Maps/pull/128)); then the search and settings cards, voice search, the routes box and the app's look on the car screen ([#144](https://github.com/andriniaina/Horizon-Maps/pull/144))
 - **[Smile9799](https://github.com/Smile9799)**: fixes that got the app's automatic tests compiling and passing again
 
 Thanks for all the testing! 🙏

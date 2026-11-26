@@ -21,8 +21,8 @@ data class PackRegion(val id: String, val name: String, val group: String, val p
     val extrasUrl: String get() = "$COUNTRY_RELEASES/pack-$id"
 }
 
-const val RELEASES = "https://github.com/benbishop028-arch/HeadUnitOrbis/releases/download"
-const val COUNTRY_RELEASES = "https://github.com/benbishop028-arch/Horizon-Maps/releases/download"
+const val RELEASES = "https://github.com/andriniaina/HeadUnitOrbis/releases/download"
+const val COUNTRY_RELEASES = "https://github.com/andriniaina/Horizon-Maps/releases/download"
 
 object PackRegions {
     fun idOf(path: String): String {

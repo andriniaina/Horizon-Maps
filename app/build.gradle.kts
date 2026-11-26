@@ -31,7 +31,9 @@ android {
     // The passwords and alias come from GitHub Secrets too (the build passes them in); they're no longer written here. After
     // Gradle, the build signs again with the new key and the key-rotation record (see .github/workflows/build.yml), so phones on
     // Android 9 and newer move to the new key while older ones keep updating.
-    val repoKeystore = generateSequence(rootDir) { it.parentFile }.take(6).map { File(it, "signing.keystore") }.firstOrNull { it.isFile }
+    val repoKeystore = generateSequence(rootDir) { it.parentFile }.take(6).map { File(it, "signing.keystore") }
+        .firstOrNull { it.isFile }
+
     fun secret(name: String, fallback: String) = System.getenv(name)?.takeIf { it.isNotBlank() } ?: fallback
     signingConfigs {
         if (repoKeystore != null) create("stable") {
@@ -75,7 +77,7 @@ android {
             buildConfigField("String", "TOMTOM_API_KEY", "\"\"")
             buildConfigField("String", "DEFAULT_MAP", "\"mapbox\"")
             // where the build's "publish" option puts new versions (the "app" release); the app checks it for updates
-            buildConfigField("String", "UPDATE_REPO", "\"benbishop028-arch/Horizon-Maps\"")
+            buildConfigField("String", "UPDATE_REPO", "\"andriniaina/Horizon-Maps\"")
             // the APK file the updater looks for in that release
             buildConfigField("String", "UPDATE_APK", "\"HorizonNav-public.apk\"")
             // the GitHub edition updates itself from GitHub
@@ -98,7 +100,7 @@ android {
             buildConfigField("String", "TOMTOM_API_KEY", "\"\"")
             buildConfigField("String", "DEFAULT_MAP", "\"mapbox\"")
             // (kept for the feedback and issue links, which still go to GitHub)
-            buildConfigField("String", "UPDATE_REPO", "\"benbishop028-arch/Horizon-Maps\"")
+            buildConfigField("String", "UPDATE_REPO", "\"andriniaina/Horizon-Maps\"")
             buildConfigField("String", "UPDATE_APK", "\"\"")
             buildConfigField("Boolean", "SELF_UPDATE", "false")
             buildConfigField("String", "STORE", "\"play\"")
