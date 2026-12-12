@@ -8721,7 +8721,7 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
     fun evNowPct(): Int = CarData.soc ?: prefs.i(PreferenceKeys.EV_CHARGE_PCT, 80)
 
     /** The battery level or the charge to arrive with changed on the route options: look again for a charging stop. */
-    fun refreshEvPlan() { val r = route ?: return; fuelSuggestion = null; suggestFuel(r) }
+    fun refreshEvPlan() { val r = route ?: return; suggestFuel(r) }
 
     private fun suggestFuel(r: Route) {
         val fuel = prefs.s(PreferenceKeys.FUEL_TYPE, "E10")
@@ -8733,7 +8733,8 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
             val cons = evKwhPerKm(); val batt = evBatteryKwh()
             val startPct = evNowPct().coerceIn(1, 100); val minPct = prefs.i(PreferenceKeys.EV_MIN_ARRIVE, 20).coerceIn(0, 60)
             val rangeM = max(0.0, (startPct - minPct) / 100.0 * batt / cons * 1000.0)
-            if (r.len <= rangeM) { fuelSuggestion = null; return }
+            // Keep the last stop while the battery level changes, even if the trip now fits.
+            if (r.len <= rangeM) return
             a = max(5_000.0, rangeM * 0.5); b = max(a + 5_000.0, rangeM * 0.92)
             scope.launch {
                 val best = withContext(Dispatchers.IO) {
@@ -8764,7 +8765,7 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
                         }
                     } catch (e: Exception) { null }
                 }
-                if (route === r) fuelSuggestion = best
+                if (route === r && best != null) fuelSuggestion = best
             }
             return
         }

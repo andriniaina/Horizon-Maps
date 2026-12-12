@@ -7,6 +7,9 @@ Everything that has changed in Horizon Nav, newest first. Each version lists wha
 ### Improved
 - New app icon on Google Play: a little map with a glowing arrow, in a light version and a dark one that's used when the phone is in dark mode (on launchers that switch icons with dark mode). The GitHub version keeps its own icon
 
+### Fixed
+- Charging stop: the row stays put while you change the battery level, instead of appearing and disappearing and making the battery buttons jump
+
 ## 1.0.1202 — 7 Dec 2026
 
 ### New
