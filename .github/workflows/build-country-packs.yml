@@ -647,6 +647,76 @@ jobs:
           ls -l data/cameras.tsv data/limits.bin
 
       # ---------------- publish ----------------
+      # ---------------- chargers (full builds and "extras only") ----------------
+      - name: Build the charger list
+        if: matrix.part == 'lists' || matrix.part == 'extras'
+        run: |
+          # every charging point, with the connectors it has, for the app's charging list and its connector filter with no signal
+          osmium tags-filter data/region.osm.pbf nwr/amenity=charging_station -o data/ev.osm.pbf --overwrite
+          osmium export data/ev.osm.pbf -f geojsonseq --geometry-types=point,polygon -o data/ev.geojsonseq --overwrite
+          rm -f data/ev.osm.pbf
+          python3 - <<'PY'
+          import json, math
+          PLUG = {"type2_combo": "CCS", "type1_combo": "CCS1", "chademo": "CHAdeMO", "type2": "Type 2", "type2_cable": "Type 2",
+                  "tesla_supercharger": "Tesla", "tesla_supercharger_ccs": "CCS", "nacs": "NACS", "type1": "Type 1",
+                  "schuko": "Schuko", "bs1363": "3-pin"}
+          def pt(g):
+              c = g.get("coordinates") if g else None
+              if not c: return None
+              if g["type"] == "Point": return c[1], c[0]
+              # (a charging station mapped as a building or a site: osmium gives a Polygon, or a MultiPolygon for a multipolygon relation)
+              rings = [c[0]] if g["type"] == "Polygon" else [poly[0] for poly in c] if g["type"] == "MultiPolygon" else None
+              if not rings: return None
+              r = max(rings, key=len); k = len(r) - 1 if len(r) > 1 else 1
+              return sum(p[1] for p in r[:k]) / k, sum(p[0] for p in r[:k]) / k
+          def clean(s): return (s or "").replace("\t", " ").replace("\n", " ").strip()
+          def out_kw(v):
+              t = clean(v).lower()
+              if not t: return 0.0
+              try: n = float("".join(ch for ch in t[:12] if ch.isdigit() or ch == ".") or 0)
+              except ValueError: return 0.0
+              # ("350 kW", "350kW", "350000 W" and a bare "350" all mean 350 kW)
+              return n / 1000.0 if ("w" in t and "kw" not in t and n > 1000) else n
+          n = 0
+          with open("data/ev.geojsonseq", encoding="utf-8") as f, open("data/chargers.unsorted", "w", encoding="utf-8") as o:
+              for line in f:
+                  line = line.lstrip("\x1e").strip()
+                  if not line: continue
+                  try: ft = json.loads(line)
+                  except Exception: continue
+                  pr = ft.get("properties") or {}
+                  # (osmium export also writes the ways and nodes a charging area is built from: only the station itself counts)
+                  if pr.get("amenity") != "charging_station": continue
+                  p = pt(ft.get("geometry"))
+                  if not p: continue
+                  lat, lon = p
+                  name = clean(pr.get("name") or pr.get("brand") or pr.get("operator")) or "Charging point"
+                  street = clean(pr.get("addr:street") or pr.get("operator"))
+                  plugs = []; kw = 0.0
+                  for k, v in pr.items():
+                      if not k.startswith("socket:") or k.count(":") != 1: continue
+                      v = clean(v)
+                      # ("no" and "0" say the station hasn't got that plug)
+                      if not v or v.lower() == "no" or v == "0": continue
+                      plug = PLUG.get(k[len("socket:"):])
+                      if plug and plug not in plugs: plugs += [plug]
+                      kw = max(kw, out_kw(pr.get(k + ":output") or pr.get("charging_station:output")))
+                  try: points = int(clean(pr.get("capacity")) or 0)
+                  except ValueError: points = 0
+                  # the zoom-15 tile first, so the app reads one tile's lines at a time (the same scheme as cameras.tsv)
+                  x = min(32767, max(0, int((lon + 180.0) / 360.0 * 32768)))
+                  r = math.radians(lat)
+                  y = min(32767, max(0, int((1.0 - math.log(math.tan(r) + 1.0 / math.cos(r)) / math.pi) / 2.0 * 32768)))
+                  o.write("%05d%05d\t%s\t%.6f\t%.6f\t%s\t%d\t%s\t%d\n" % (
+                      y, x, name, lat, lon, street, round(kw), "|".join(plugs), points)); n += 1
+          print("chargers", n)
+          PY
+          LC_ALL=C sort -S 1G -T data data/chargers.unsorted > data/chargers.candidate
+          rm -f data/chargers.unsorted data/ev.geojsonseq
+          cmp -s data/chargers.candidate data/chargers.tsv && echo "chargers.tsv unchanged" || mv data/chargers.candidate data/chargers.tsv
+          rm -f data/chargers.candidate
+          ls -l data/chargers.tsv
+
       - name: Publish to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -659,15 +729,40 @@ jobs:
             fi
           done
           FILES=""
-          for f in data/tiles.tar data/tiles.tar.part* data/admins.sqlite data/valhalla.json data/places.tsv data/places.tsv.part* data/names.idx data/names.idx.part* data/map.pmtiles data/map.pmtiles.part* data/fonts.zip data/addresses.tsv data/addresses.tsv.part* data/postcodes.tsv data/lamps.tsv data/signals.tsv data/cameras.tsv data/limits.bin; do
+          for f in data/tiles.tar data/tiles.tar.part* data/admins.sqlite data/valhalla.json data/places.tsv data/places.tsv.part* data/names.idx data/names.idx.part* data/map.pmtiles data/map.pmtiles.part* data/fonts.zip data/addresses.tsv data/addresses.tsv.part* data/postcodes.tsv data/lamps.tsv data/signals.tsv data/cameras.tsv data/limits.bin data/chargers.tsv; do
             # GitHub won't take an empty file (an area with no traffic lights mapped, say): the app copes without it
             [ -s "$f" ] && FILES="$FILES $f"
           done
           [ -n "$FILES" ] || { echo "Nothing to publish"; exit 1; }
           # (in "extras only" mode just the speed limit and camera files are here: the rest of the release is left as it is)
           ls -l $FILES
-          gh release upload "${{ matrix.area.tag }}" $FILES --repo "${{ github.repository }}" --clobber
-          echo "Download address: https://github.com/${{ github.repository }}/releases/download/${{ matrix.area.tag }}"
+          # The three jobs of an area (routing, map, lists) publish here at the same moment, and GitHub takes only one upload per
+          # release at a time: the others come back 422 "temporarily unavailable", so they wait a little and try again.
+          REL="${{ matrix.area.tag }}"
+          uploaded=""
+          for try in 1 2 3 4 5 6; do
+            if gh release upload "$REL" $FILES --repo "${{ github.repository }}" --clobber; then uploaded=1; break; fi
+            left=""
+            have=$(gh release view "$REL" --repo "${{ github.repository }}" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            for f in $FILES; do echo "$have" | grep -qx "$(basename "$f")" || left="$left $f"; done
+            [ -n "$left" ] && FILES="$left"
+            [ -z "$FILES" ] && { uploaded=1; break; }   # another job's upload of the same generation already put them there
+            echo "Upload refused (try $try): retrying$FILES in $(( 15 * try ))s"
+            sleep $(( 15 * try ))
+          done
+          [ -n "$uploaded" ] || { echo "Couldn't upload$FILES to $REL"; exit 1; }
+          # The charger list gets a manifest, published after the file itself, so the app reads one generation even if an older
+          # chargers.tsv is still on the release. Only rewritten when the list actually changed, or every run would look new to it.
+          if [ -s data/chargers.tsv ]; then
+            (cd data && sha256sum chargers.tsv > chargers.candidate.sha256)
+            if cmp -s data/chargers.candidate.sha256 data/chargers.tsv.sha256; then
+              echo "chargers.tsv and its manifest unchanged"
+            else
+              mv data/chargers.candidate.sha256 data/chargers.tsv.sha256
+              gh release upload "$REL" data/chargers.tsv.sha256 --repo "${{ github.repository }}" --clobber
+            fi
+          fi
+          echo "Download address: https://github.com/${{ github.repository }}/releases/download/$REL"
 
   build2:
     needs: [plan, sources]
@@ -1180,6 +1275,76 @@ jobs:
           ls -l data/cameras.tsv data/limits.bin
 
       # ---------------- publish ----------------
+      # ---------------- chargers (full builds and "extras only") ----------------
+      - name: Build the charger list
+        if: matrix.part == 'lists' || matrix.part == 'extras'
+        run: |
+          # every charging point, with the connectors it has, for the app's charging list and its connector filter with no signal
+          osmium tags-filter data/region.osm.pbf nwr/amenity=charging_station -o data/ev.osm.pbf --overwrite
+          osmium export data/ev.osm.pbf -f geojsonseq --geometry-types=point,polygon -o data/ev.geojsonseq --overwrite
+          rm -f data/ev.osm.pbf
+          python3 - <<'PY'
+          import json, math
+          PLUG = {"type2_combo": "CCS", "type1_combo": "CCS1", "chademo": "CHAdeMO", "type2": "Type 2", "type2_cable": "Type 2",
+                  "tesla_supercharger": "Tesla", "tesla_supercharger_ccs": "CCS", "nacs": "NACS", "type1": "Type 1",
+                  "schuko": "Schuko", "bs1363": "3-pin"}
+          def pt(g):
+              c = g.get("coordinates") if g else None
+              if not c: return None
+              if g["type"] == "Point": return c[1], c[0]
+              # (a charging station mapped as a building or a site: osmium gives a Polygon, or a MultiPolygon for a multipolygon relation)
+              rings = [c[0]] if g["type"] == "Polygon" else [poly[0] for poly in c] if g["type"] == "MultiPolygon" else None
+              if not rings: return None
+              r = max(rings, key=len); k = len(r) - 1 if len(r) > 1 else 1
+              return sum(p[1] for p in r[:k]) / k, sum(p[0] for p in r[:k]) / k
+          def clean(s): return (s or "").replace("\t", " ").replace("\n", " ").strip()
+          def out_kw(v):
+              t = clean(v).lower()
+              if not t: return 0.0
+              try: n = float("".join(ch for ch in t[:12] if ch.isdigit() or ch == ".") or 0)
+              except ValueError: return 0.0
+              # ("350 kW", "350kW", "350000 W" and a bare "350" all mean 350 kW)
+              return n / 1000.0 if ("w" in t and "kw" not in t and n > 1000) else n
+          n = 0
+          with open("data/ev.geojsonseq", encoding="utf-8") as f, open("data/chargers.unsorted", "w", encoding="utf-8") as o:
+              for line in f:
+                  line = line.lstrip("\x1e").strip()
+                  if not line: continue
+                  try: ft = json.loads(line)
+                  except Exception: continue
+                  pr = ft.get("properties") or {}
+                  # (osmium export also writes the ways and nodes a charging area is built from: only the station itself counts)
+                  if pr.get("amenity") != "charging_station": continue
+                  p = pt(ft.get("geometry"))
+                  if not p: continue
+                  lat, lon = p
+                  name = clean(pr.get("name") or pr.get("brand") or pr.get("operator")) or "Charging point"
+                  street = clean(pr.get("addr:street") or pr.get("operator"))
+                  plugs = []; kw = 0.0
+                  for k, v in pr.items():
+                      if not k.startswith("socket:") or k.count(":") != 1: continue
+                      v = clean(v)
+                      # ("no" and "0" say the station hasn't got that plug)
+                      if not v or v.lower() == "no" or v == "0": continue
+                      plug = PLUG.get(k[len("socket:"):])
+                      if plug and plug not in plugs: plugs += [plug]
+                      kw = max(kw, out_kw(pr.get(k + ":output") or pr.get("charging_station:output")))
+                  try: points = int(clean(pr.get("capacity")) or 0)
+                  except ValueError: points = 0
+                  # the zoom-15 tile first, so the app reads one tile's lines at a time (the same scheme as cameras.tsv)
+                  x = min(32767, max(0, int((lon + 180.0) / 360.0 * 32768)))
+                  r = math.radians(lat)
+                  y = min(32767, max(0, int((1.0 - math.log(math.tan(r) + 1.0 / math.cos(r)) / math.pi) / 2.0 * 32768)))
+                  o.write("%05d%05d\t%s\t%.6f\t%.6f\t%s\t%d\t%s\t%d\n" % (
+                      y, x, name, lat, lon, street, round(kw), "|".join(plugs), points)); n += 1
+          print("chargers", n)
+          PY
+          LC_ALL=C sort -S 1G -T data data/chargers.unsorted > data/chargers.candidate
+          rm -f data/chargers.unsorted data/ev.geojsonseq
+          cmp -s data/chargers.candidate data/chargers.tsv && echo "chargers.tsv unchanged" || mv data/chargers.candidate data/chargers.tsv
+          rm -f data/chargers.candidate
+          ls -l data/chargers.tsv
+
       - name: Publish to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1192,15 +1357,40 @@ jobs:
             fi
           done
           FILES=""
-          for f in data/tiles.tar data/tiles.tar.part* data/admins.sqlite data/valhalla.json data/places.tsv data/places.tsv.part* data/names.idx data/names.idx.part* data/map.pmtiles data/map.pmtiles.part* data/fonts.zip data/addresses.tsv data/addresses.tsv.part* data/postcodes.tsv data/lamps.tsv data/signals.tsv data/cameras.tsv data/limits.bin; do
+          for f in data/tiles.tar data/tiles.tar.part* data/admins.sqlite data/valhalla.json data/places.tsv data/places.tsv.part* data/names.idx data/names.idx.part* data/map.pmtiles data/map.pmtiles.part* data/fonts.zip data/addresses.tsv data/addresses.tsv.part* data/postcodes.tsv data/lamps.tsv data/signals.tsv data/cameras.tsv data/limits.bin data/chargers.tsv; do
             # GitHub won't take an empty file (an area with no traffic lights mapped, say): the app copes without it
             [ -s "$f" ] && FILES="$FILES $f"
           done
           [ -n "$FILES" ] || { echo "Nothing to publish"; exit 1; }
           # (in "extras only" mode just the speed limit and camera files are here: the rest of the release is left as it is)
           ls -l $FILES
-          gh release upload "${{ matrix.area.tag }}" $FILES --repo "${{ github.repository }}" --clobber
-          echo "Download address: https://github.com/${{ github.repository }}/releases/download/${{ matrix.area.tag }}"
+          # The three jobs of an area (routing, map, lists) publish here at the same moment, and GitHub takes only one upload per
+          # release at a time: the others come back 422 "temporarily unavailable", so they wait a little and try again.
+          REL="${{ matrix.area.tag }}"
+          uploaded=""
+          for try in 1 2 3 4 5 6; do
+            if gh release upload "$REL" $FILES --repo "${{ github.repository }}" --clobber; then uploaded=1; break; fi
+            left=""
+            have=$(gh release view "$REL" --repo "${{ github.repository }}" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            for f in $FILES; do echo "$have" | grep -qx "$(basename "$f")" || left="$left $f"; done
+            [ -n "$left" ] && FILES="$left"
+            [ -z "$FILES" ] && { uploaded=1; break; }   # another job's upload of the same generation already put them there
+            echo "Upload refused (try $try): retrying$FILES in $(( 15 * try ))s"
+            sleep $(( 15 * try ))
+          done
+          [ -n "$uploaded" ] || { echo "Couldn't upload$FILES to $REL"; exit 1; }
+          # The charger list gets a manifest, published after the file itself, so the app reads one generation even if an older
+          # chargers.tsv is still on the release. Only rewritten when the list actually changed, or every run would look new to it.
+          if [ -s data/chargers.tsv ]; then
+            (cd data && sha256sum chargers.tsv > chargers.candidate.sha256)
+            if cmp -s data/chargers.candidate.sha256 data/chargers.tsv.sha256; then
+              echo "chargers.tsv and its manifest unchanged"
+            else
+              mv data/chargers.candidate.sha256 data/chargers.tsv.sha256
+              gh release upload "$REL" data/chargers.tsv.sha256 --repo "${{ github.repository }}" --clobber
+            fi
+          fi
+          echo "Download address: https://github.com/${{ github.repository }}/releases/download/$REL"
 
   build3:
     needs: [plan, sources]
@@ -1713,6 +1903,76 @@ jobs:
           ls -l data/cameras.tsv data/limits.bin
 
       # ---------------- publish ----------------
+      # ---------------- chargers (full builds and "extras only") ----------------
+      - name: Build the charger list
+        if: matrix.part == 'lists' || matrix.part == 'extras'
+        run: |
+          # every charging point, with the connectors it has, for the app's charging list and its connector filter with no signal
+          osmium tags-filter data/region.osm.pbf nwr/amenity=charging_station -o data/ev.osm.pbf --overwrite
+          osmium export data/ev.osm.pbf -f geojsonseq --geometry-types=point,polygon -o data/ev.geojsonseq --overwrite
+          rm -f data/ev.osm.pbf
+          python3 - <<'PY'
+          import json, math
+          PLUG = {"type2_combo": "CCS", "type1_combo": "CCS1", "chademo": "CHAdeMO", "type2": "Type 2", "type2_cable": "Type 2",
+                  "tesla_supercharger": "Tesla", "tesla_supercharger_ccs": "CCS", "nacs": "NACS", "type1": "Type 1",
+                  "schuko": "Schuko", "bs1363": "3-pin"}
+          def pt(g):
+              c = g.get("coordinates") if g else None
+              if not c: return None
+              if g["type"] == "Point": return c[1], c[0]
+              # (a charging station mapped as a building or a site: osmium gives a Polygon, or a MultiPolygon for a multipolygon relation)
+              rings = [c[0]] if g["type"] == "Polygon" else [poly[0] for poly in c] if g["type"] == "MultiPolygon" else None
+              if not rings: return None
+              r = max(rings, key=len); k = len(r) - 1 if len(r) > 1 else 1
+              return sum(p[1] for p in r[:k]) / k, sum(p[0] for p in r[:k]) / k
+          def clean(s): return (s or "").replace("\t", " ").replace("\n", " ").strip()
+          def out_kw(v):
+              t = clean(v).lower()
+              if not t: return 0.0
+              try: n = float("".join(ch for ch in t[:12] if ch.isdigit() or ch == ".") or 0)
+              except ValueError: return 0.0
+              # ("350 kW", "350kW", "350000 W" and a bare "350" all mean 350 kW)
+              return n / 1000.0 if ("w" in t and "kw" not in t and n > 1000) else n
+          n = 0
+          with open("data/ev.geojsonseq", encoding="utf-8") as f, open("data/chargers.unsorted", "w", encoding="utf-8") as o:
+              for line in f:
+                  line = line.lstrip("\x1e").strip()
+                  if not line: continue
+                  try: ft = json.loads(line)
+                  except Exception: continue
+                  pr = ft.get("properties") or {}
+                  # (osmium export also writes the ways and nodes a charging area is built from: only the station itself counts)
+                  if pr.get("amenity") != "charging_station": continue
+                  p = pt(ft.get("geometry"))
+                  if not p: continue
+                  lat, lon = p
+                  name = clean(pr.get("name") or pr.get("brand") or pr.get("operator")) or "Charging point"
+                  street = clean(pr.get("addr:street") or pr.get("operator"))
+                  plugs = []; kw = 0.0
+                  for k, v in pr.items():
+                      if not k.startswith("socket:") or k.count(":") != 1: continue
+                      v = clean(v)
+                      # ("no" and "0" say the station hasn't got that plug)
+                      if not v or v.lower() == "no" or v == "0": continue
+                      plug = PLUG.get(k[len("socket:"):])
+                      if plug and plug not in plugs: plugs += [plug]
+                      kw = max(kw, out_kw(pr.get(k + ":output") or pr.get("charging_station:output")))
+                  try: points = int(clean(pr.get("capacity")) or 0)
+                  except ValueError: points = 0
+                  # the zoom-15 tile first, so the app reads one tile's lines at a time (the same scheme as cameras.tsv)
+                  x = min(32767, max(0, int((lon + 180.0) / 360.0 * 32768)))
+                  r = math.radians(lat)
+                  y = min(32767, max(0, int((1.0 - math.log(math.tan(r) + 1.0 / math.cos(r)) / math.pi) / 2.0 * 32768)))
+                  o.write("%05d%05d\t%s\t%.6f\t%.6f\t%s\t%d\t%s\t%d\n" % (
+                      y, x, name, lat, lon, street, round(kw), "|".join(plugs), points)); n += 1
+          print("chargers", n)
+          PY
+          LC_ALL=C sort -S 1G -T data data/chargers.unsorted > data/chargers.candidate
+          rm -f data/chargers.unsorted data/ev.geojsonseq
+          cmp -s data/chargers.candidate data/chargers.tsv && echo "chargers.tsv unchanged" || mv data/chargers.candidate data/chargers.tsv
+          rm -f data/chargers.candidate
+          ls -l data/chargers.tsv
+
       - name: Publish to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1725,15 +1985,40 @@ jobs:
             fi
           done
           FILES=""
-          for f in data/tiles.tar data/tiles.tar.part* data/admins.sqlite data/valhalla.json data/places.tsv data/places.tsv.part* data/names.idx data/names.idx.part* data/map.pmtiles data/map.pmtiles.part* data/fonts.zip data/addresses.tsv data/addresses.tsv.part* data/postcodes.tsv data/lamps.tsv data/signals.tsv data/cameras.tsv data/limits.bin; do
+          for f in data/tiles.tar data/tiles.tar.part* data/admins.sqlite data/valhalla.json data/places.tsv data/places.tsv.part* data/names.idx data/names.idx.part* data/map.pmtiles data/map.pmtiles.part* data/fonts.zip data/addresses.tsv data/addresses.tsv.part* data/postcodes.tsv data/lamps.tsv data/signals.tsv data/cameras.tsv data/limits.bin data/chargers.tsv; do
             # GitHub won't take an empty file (an area with no traffic lights mapped, say): the app copes without it
             [ -s "$f" ] && FILES="$FILES $f"
           done
           [ -n "$FILES" ] || { echo "Nothing to publish"; exit 1; }
           # (in "extras only" mode just the speed limit and camera files are here: the rest of the release is left as it is)
           ls -l $FILES
-          gh release upload "${{ matrix.area.tag }}" $FILES --repo "${{ github.repository }}" --clobber
-          echo "Download address: https://github.com/${{ github.repository }}/releases/download/${{ matrix.area.tag }}"
+          # The three jobs of an area (routing, map, lists) publish here at the same moment, and GitHub takes only one upload per
+          # release at a time: the others come back 422 "temporarily unavailable", so they wait a little and try again.
+          REL="${{ matrix.area.tag }}"
+          uploaded=""
+          for try in 1 2 3 4 5 6; do
+            if gh release upload "$REL" $FILES --repo "${{ github.repository }}" --clobber; then uploaded=1; break; fi
+            left=""
+            have=$(gh release view "$REL" --repo "${{ github.repository }}" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            for f in $FILES; do echo "$have" | grep -qx "$(basename "$f")" || left="$left $f"; done
+            [ -n "$left" ] && FILES="$left"
+            [ -z "$FILES" ] && { uploaded=1; break; }   # another job's upload of the same generation already put them there
+            echo "Upload refused (try $try): retrying$FILES in $(( 15 * try ))s"
+            sleep $(( 15 * try ))
+          done
+          [ -n "$uploaded" ] || { echo "Couldn't upload$FILES to $REL"; exit 1; }
+          # The charger list gets a manifest, published after the file itself, so the app reads one generation even if an older
+          # chargers.tsv is still on the release. Only rewritten when the list actually changed, or every run would look new to it.
+          if [ -s data/chargers.tsv ]; then
+            (cd data && sha256sum chargers.tsv > chargers.candidate.sha256)
+            if cmp -s data/chargers.candidate.sha256 data/chargers.tsv.sha256; then
+              echo "chargers.tsv and its manifest unchanged"
+            else
+              mv data/chargers.candidate.sha256 data/chargers.tsv.sha256
+              gh release upload "$REL" data/chargers.tsv.sha256 --repo "${{ github.repository }}" --clobber
+            fi
+          fi
+          echo "Download address: https://github.com/${{ github.repository }}/releases/download/$REL"
 
   build4:
     needs: [plan, sources]
@@ -2246,6 +2531,76 @@ jobs:
           ls -l data/cameras.tsv data/limits.bin
 
       # ---------------- publish ----------------
+      # ---------------- chargers (full builds and "extras only") ----------------
+      - name: Build the charger list
+        if: matrix.part == 'lists' || matrix.part == 'extras'
+        run: |
+          # every charging point, with the connectors it has, for the app's charging list and its connector filter with no signal
+          osmium tags-filter data/region.osm.pbf nwr/amenity=charging_station -o data/ev.osm.pbf --overwrite
+          osmium export data/ev.osm.pbf -f geojsonseq --geometry-types=point,polygon -o data/ev.geojsonseq --overwrite
+          rm -f data/ev.osm.pbf
+          python3 - <<'PY'
+          import json, math
+          PLUG = {"type2_combo": "CCS", "type1_combo": "CCS1", "chademo": "CHAdeMO", "type2": "Type 2", "type2_cable": "Type 2",
+                  "tesla_supercharger": "Tesla", "tesla_supercharger_ccs": "CCS", "nacs": "NACS", "type1": "Type 1",
+                  "schuko": "Schuko", "bs1363": "3-pin"}
+          def pt(g):
+              c = g.get("coordinates") if g else None
+              if not c: return None
+              if g["type"] == "Point": return c[1], c[0]
+              # (a charging station mapped as a building or a site: osmium gives a Polygon, or a MultiPolygon for a multipolygon relation)
+              rings = [c[0]] if g["type"] == "Polygon" else [poly[0] for poly in c] if g["type"] == "MultiPolygon" else None
+              if not rings: return None
+              r = max(rings, key=len); k = len(r) - 1 if len(r) > 1 else 1
+              return sum(p[1] for p in r[:k]) / k, sum(p[0] for p in r[:k]) / k
+          def clean(s): return (s or "").replace("\t", " ").replace("\n", " ").strip()
+          def out_kw(v):
+              t = clean(v).lower()
+              if not t: return 0.0
+              try: n = float("".join(ch for ch in t[:12] if ch.isdigit() or ch == ".") or 0)
+              except ValueError: return 0.0
+              # ("350 kW", "350kW", "350000 W" and a bare "350" all mean 350 kW)
+              return n / 1000.0 if ("w" in t and "kw" not in t and n > 1000) else n
+          n = 0
+          with open("data/ev.geojsonseq", encoding="utf-8") as f, open("data/chargers.unsorted", "w", encoding="utf-8") as o:
+              for line in f:
+                  line = line.lstrip("\x1e").strip()
+                  if not line: continue
+                  try: ft = json.loads(line)
+                  except Exception: continue
+                  pr = ft.get("properties") or {}
+                  # (osmium export also writes the ways and nodes a charging area is built from: only the station itself counts)
+                  if pr.get("amenity") != "charging_station": continue
+                  p = pt(ft.get("geometry"))
+                  if not p: continue
+                  lat, lon = p
+                  name = clean(pr.get("name") or pr.get("brand") or pr.get("operator")) or "Charging point"
+                  street = clean(pr.get("addr:street") or pr.get("operator"))
+                  plugs = []; kw = 0.0
+                  for k, v in pr.items():
+                      if not k.startswith("socket:") or k.count(":") != 1: continue
+                      v = clean(v)
+                      # ("no" and "0" say the station hasn't got that plug)
+                      if not v or v.lower() == "no" or v == "0": continue
+                      plug = PLUG.get(k[len("socket:"):])
+                      if plug and plug not in plugs: plugs += [plug]
+                      kw = max(kw, out_kw(pr.get(k + ":output") or pr.get("charging_station:output")))
+                  try: points = int(clean(pr.get("capacity")) or 0)
+                  except ValueError: points = 0
+                  # the zoom-15 tile first, so the app reads one tile's lines at a time (the same scheme as cameras.tsv)
+                  x = min(32767, max(0, int((lon + 180.0) / 360.0 * 32768)))
+                  r = math.radians(lat)
+                  y = min(32767, max(0, int((1.0 - math.log(math.tan(r) + 1.0 / math.cos(r)) / math.pi) / 2.0 * 32768)))
+                  o.write("%05d%05d\t%s\t%.6f\t%.6f\t%s\t%d\t%s\t%d\n" % (
+                      y, x, name, lat, lon, street, round(kw), "|".join(plugs), points)); n += 1
+          print("chargers", n)
+          PY
+          LC_ALL=C sort -S 1G -T data data/chargers.unsorted > data/chargers.candidate
+          rm -f data/chargers.unsorted data/ev.geojsonseq
+          cmp -s data/chargers.candidate data/chargers.tsv && echo "chargers.tsv unchanged" || mv data/chargers.candidate data/chargers.tsv
+          rm -f data/chargers.candidate
+          ls -l data/chargers.tsv
+
       - name: Publish to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2258,12 +2613,37 @@ jobs:
             fi
           done
           FILES=""
-          for f in data/tiles.tar data/tiles.tar.part* data/admins.sqlite data/valhalla.json data/places.tsv data/places.tsv.part* data/names.idx data/names.idx.part* data/map.pmtiles data/map.pmtiles.part* data/fonts.zip data/addresses.tsv data/addresses.tsv.part* data/postcodes.tsv data/lamps.tsv data/signals.tsv data/cameras.tsv data/limits.bin; do
+          for f in data/tiles.tar data/tiles.tar.part* data/admins.sqlite data/valhalla.json data/places.tsv data/places.tsv.part* data/names.idx data/names.idx.part* data/map.pmtiles data/map.pmtiles.part* data/fonts.zip data/addresses.tsv data/addresses.tsv.part* data/postcodes.tsv data/lamps.tsv data/signals.tsv data/cameras.tsv data/limits.bin data/chargers.tsv; do
             # GitHub won't take an empty file (an area with no traffic lights mapped, say): the app copes without it
             [ -s "$f" ] && FILES="$FILES $f"
           done
           [ -n "$FILES" ] || { echo "Nothing to publish"; exit 1; }
           # (in "extras only" mode just the speed limit and camera files are here: the rest of the release is left as it is)
           ls -l $FILES
-          gh release upload "${{ matrix.area.tag }}" $FILES --repo "${{ github.repository }}" --clobber
-          echo "Download address: https://github.com/${{ github.repository }}/releases/download/${{ matrix.area.tag }}"
+          # The three jobs of an area (routing, map, lists) publish here at the same moment, and GitHub takes only one upload per
+          # release at a time: the others come back 422 "temporarily unavailable", so they wait a little and try again.
+          REL="${{ matrix.area.tag }}"
+          uploaded=""
+          for try in 1 2 3 4 5 6; do
+            if gh release upload "$REL" $FILES --repo "${{ github.repository }}" --clobber; then uploaded=1; break; fi
+            left=""
+            have=$(gh release view "$REL" --repo "${{ github.repository }}" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            for f in $FILES; do echo "$have" | grep -qx "$(basename "$f")" || left="$left $f"; done
+            [ -n "$left" ] && FILES="$left"
+            [ -z "$FILES" ] && { uploaded=1; break; }   # another job's upload of the same generation already put them there
+            echo "Upload refused (try $try): retrying$FILES in $(( 15 * try ))s"
+            sleep $(( 15 * try ))
+          done
+          [ -n "$uploaded" ] || { echo "Couldn't upload$FILES to $REL"; exit 1; }
+          # The charger list gets a manifest, published after the file itself, so the app reads one generation even if an older
+          # chargers.tsv is still on the release. Only rewritten when the list actually changed, or every run would look new to it.
+          if [ -s data/chargers.tsv ]; then
+            (cd data && sha256sum chargers.tsv > chargers.candidate.sha256)
+            if cmp -s data/chargers.candidate.sha256 data/chargers.tsv.sha256; then
+              echo "chargers.tsv and its manifest unchanged"
+            else
+              mv data/chargers.candidate.sha256 data/chargers.tsv.sha256
+              gh release upload "$REL" data/chargers.tsv.sha256 --repo "${{ github.repository }}" --clobber
+            fi
+          fi
+          echo "Download address: https://github.com/${{ github.repository }}/releases/download/$REL"
