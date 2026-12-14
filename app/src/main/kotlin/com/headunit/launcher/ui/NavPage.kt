@@ -718,7 +718,8 @@ private fun nearbyTitle(kind: String?): String = if (kind != null && kind.contai
 internal fun NearbyCard(engine: NavEngine, sheet: Boolean = false, screenH: androidx.compose.ui.unit.Dp = 0.dp) {
     val c = LocalVw.current
     val adding = engine.stopMode || engine.route != null
-    val along = engine.nearby.any { it.ahead }
+    val along = engine.nearbyChargersAlongRoute || engine.nearby.any { it.ahead }
+    val latest = engine.nearbyChargersAlongRoute && engine.nearbySort == "late"
     val title = (if (adding) L.t("Add a stop: ") else "") + if (along) L.t("{0} ahead", nearbyTitle(engine.nearbyKind)) else nearbyTitle(engine.nearbyKind)
     val hasPrices = engine.nearby.any { it.price != null }
     var tall by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -761,11 +762,21 @@ internal fun NearbyCard(engine: NavEngine, sheet: Boolean = false, screenH: andr
         }
         // on a route: Least detour too (the time each adds), as well as Soonest and Cheapest
         val hasDetours = along && engine.nearby.any { it.detourMin >= 0 }
-        if (hasPrices || hasDetours) Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (hasPrices || hasDetours || engine.nearbyKind == "charging") Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             if (hasDetours) Pill(L.t("Least detour"), engine.nearbySort == "detour", { engine.changeNearbySort("detour") })
-            Pill(if (along) L.t("Soonest") else L.t("Nearest"), engine.nearbySort == "near" || (engine.nearbySort == "detour" && !hasDetours) || (engine.nearbySort == "cheap" && !hasPrices), { engine.changeNearbySort("near") })
-            if (hasPrices) Pill(L.t("Cheapest"), engine.nearbySort == "cheap", { engine.changeNearbySort("cheap") })
-            if (hasPrices) Text(com.headunit.launcher.FuelFinder.fuelName(engine.prefs.s(PreferenceKeys.FUEL_TYPE, "E10")), color = c.sub, fontSize = 13.sp, modifier = Modifier.padding(start = 6.dp))
+            // chargers: the ones you reach soonest, or the ones that leave 15–25% of the battery on arrival, furthest ahead first
+            val chargerOrder = engine.nearbyKind == "charging"
+            Pill(if (along) L.t("Soonest") else L.t("Nearest"), if (chargerOrder) engine.nearbySort != "late" && engine.nearbySort != "detour" else engine.nearbySort == "near" || (engine.nearbySort == "detour" && !hasDetours) || (engine.nearbySort == "cheap" && !hasPrices), {
+                if (chargerOrder) engine.chooseChargerOrder(false) else engine.changeNearbySort("near")
+            })
+            if (chargerOrder && engine.nearbyChargersAlongRoute) Pill(L.t("Latest"), latest, { engine.chooseChargerOrder(true) })
+            else if (!chargerOrder && hasPrices) Pill(L.t("Cheapest"), engine.nearbySort == "cheap", { engine.changeNearbySort("cheap") })
+            if (!chargerOrder && hasPrices) Text(com.headunit.launcher.FuelFinder.fuelName(engine.prefs.s(PreferenceKeys.FUEL_TYPE, "E10")), color = c.sub, fontSize = 13.sp, modifier = Modifier.padding(start = 6.dp))
+        }
+        if (latest) {
+            Text(L.t("Chargers you reach with 15–25% battery left, furthest first"), color = c.sub, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            if (engine.nearby.isEmpty() && !engine.nearbyBusy)
+                Text(L.t("No chargers found with an estimated 15% left."), color = c.sub, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
         }
         val listMax = if (sheet && tall) (screenH * 0.5f).coerceAtLeast(230.dp) else 230.dp
         LazyColumn(Modifier.heightIn(max = listMax).padding(top = 6.dp), state = listState) {
@@ -773,6 +784,7 @@ internal fun NearbyCard(engine: NavEngine, sheet: Boolean = false, screenH: andr
                 val pinNo = engine.nearbyPinNo(idx)
                 val picked = idx == sel
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (picked) c.accent.copy(alpha = 0.14f) else Color.Transparent).clickable {
+                    if (!engine.canUseLatestNearby(n)) return@clickable
                     // (a GPX track is shown on the map with its card, rather than added as a stop or driven straight away; a folder opens)
                     if (n.place.web.startsWith("folder:")) engine.loadNearby((engine.nearbyKind ?: "places").substringBefore(':') + ":" + n.place.web.removePrefix("folder:"), false)
                     else if (n.place.web.startsWith("gpx:")) { engine.clearNearby(); engine.pickPlace(n.place) }
@@ -789,6 +801,9 @@ internal fun NearbyCard(engine: NavEngine, sheet: Boolean = false, screenH: andr
                         Text(n.place.name, color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val sub = listOfNotNull(n.extra.takeIf { it.isNotBlank() }, n.place.sub.takeIf { it.isNotBlank() && engine.nearbyKind == "fuel" }).joinToString(" · ")
                         if (sub.isNotBlank()) Text(sub, color = c.sub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // (a charger whose connectors aren't mapped says so instead of the arrival estimate: no guess is better than a wrong plug)
+                        if (engine.nearbyKind == "charging" && n.plugs.isEmpty()) Text(L.t("Unknown connector"), color = Bad, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        else n.estimatedArrivalPct?.let { Text(L.t("Est. {0}% on arrival at the charger", it), color = c.text, fontSize = 13.sp, maxLines = 1) }
                     }
                     if (n.price != null) Text(com.headunit.launcher.fmtFuelPrice(n.price, n.unit), color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
                     // a charger's live availability: green with some free, red with none, grey without live data
@@ -808,7 +823,7 @@ internal fun NearbyCard(engine: NavEngine, sheet: Boolean = false, screenH: andr
                     }
                     // on a route: Add, in one tap (tapping the row still shows which pin it is first)
                     if (adding && !n.place.web.startsWith("folder:") && !n.place.web.startsWith("gpx:")) Box(Modifier.padding(start = 10.dp).height(44.dp)
-                        .clip(RoundedCornerShape(22.dp)).background(c.accent).pressClick { engine.addStop(n.place) }.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+                        .clip(RoundedCornerShape(22.dp)).background(c.accent).pressClick { if (engine.canUseLatestNearby(n)) engine.addStop(n.place) }.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
                         Text(L.t("Add"), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                 }

@@ -3,6 +3,7 @@ package com.headunit.launcher.car
 import com.headunit.launcher.ui.drawManeuver
 import androidx.compose.ui.graphics.asImageBitmap
 import com.headunit.launcher.PreferenceKeys
+import com.headunit.launcher.PackRegion
 import com.headunit.launcher.carSpeedSpot
 import com.headunit.launcher.mapWeather
 import com.headunit.launcher.setCarSpeedSpot
@@ -46,6 +47,8 @@ import androidx.car.app.model.GridItem
 import androidx.car.app.model.GridTemplate
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.MessageTemplate
+import androidx.car.app.model.ParkedOnlyOnClickListener
 import androidx.car.app.model.Row
 import androidx.car.app.model.SearchTemplate
 import androidx.car.app.model.Template
@@ -743,6 +746,9 @@ class MapScreen(carContext: CarContext, private val holder: CarHolder) : Screen(
     private var lastTrip = ""
     private var navigating = false
     private var autoDrive = false
+    private var shownPackOffer: PackRegion? = null
+    private var packAlertVisible = false
+    private val packAlertId = 29
     /** Opens the car's quick settings (set by the session). */
     var openSettings: () -> Unit = {}
     /** Closes the app's search or settings card (set by the session). */
@@ -773,6 +779,40 @@ class MapScreen(carContext: CarContext, private val holder: CarHolder) : Screen(
         running = false; handler.removeCallbacks(tick)
         if (navigating) try { nav?.navigationEnded() } catch (e: Exception) { }
         navigating = false
+        dismissPackAlert()
+        shownPackOffer = null
+    }
+
+    private fun dismissPackAlert() {
+        if (packAlertVisible && carContext.carAppApiLevel >= 5)
+            runCatching { carContext.getCarService(AppManager::class.java).dismissAlert(packAlertId) }
+        packAlertVisible = false
+    }
+
+    private fun openOfflineMaps(pack: PackRegion) {
+        if (holder.engine?.consumeCarOfflineSearchOffer(pack) != true) return
+        dismissPackAlert()
+        closeSearch()
+        screenManager.push(CarOfflineMapsScreen(carContext, holder, pack))
+    }
+
+    private fun refreshPackOffer(pack: PackRegion?) {
+        // NearbyScreen renders its own offer. Don't put a map alert over another screen.
+        if (pack == shownPackOffer || pack != null && runCatching { screenManager.top !== this }.getOrDefault(true)) return
+        dismissPackAlert()
+        shownPackOffer = pack
+        if (pack == null) return
+        val text = L.t("Map servers are busy. Download {0} for offline search.", pack.name)
+        if (carContext.carAppApiLevel >= 5) {
+            packAlertVisible = runCatching {
+                val alert = androidx.car.app.model.Alert.Builder(packAlertId, androidx.car.app.model.CarText.create(L.t("Offline maps")), 10_000)
+                    .setSubtitle(androidx.car.app.model.CarText.create(text))
+                    .addAction(Action.Builder().setTitle(L.t("Settings")).setOnClickListener { openOfflineMaps(pack) }.build())
+                    .build()
+                carContext.getCarService(AppManager::class.java).showAlert(alert)
+            }.isSuccess
+        }
+        if (!packAlertVisible) runCatching { androidx.car.app.CarToast.makeText(carContext, text, androidx.car.app.CarToast.LENGTH_LONG).show() }
     }
 
     private fun refresh() {
@@ -803,6 +843,7 @@ class MapScreen(carContext: CarContext, private val holder: CarHolder) : Screen(
         // host redo its layout for nothing); the turn and distance go to the car's displays through updateTrip
         val sig = "${guiding}|${e.previewing}|${e.active}|${e.routes.size}|${e.busy}|${e.simMode}|${e.faster?.savedMin}|${e.soundMode}|${e.demoNext}|${stopOnCard(e)}|${com.headunit.launcher.ui.CarSearch.open}|${com.headunit.launcher.ui.CarSettingsCard.open}|${com.headunit.launcher.ui.CarStops.open}|${e.resume != null}"
         if (sig != lastSig) { lastSig = sig; invalidate() }
+        refreshPackOffer(e.carOfflineSearchOffer)
         val tsig = "${t?.maneuver}|${t?.street}|${t?.landmark}|${t?.exit}|${t?.dist?.let { Math.round(it / 10) }}|${eta?.secs?.let { Math.round(it / 30) }}|${eta?.dist?.let { Math.round(it / 100) }}|${System.identityHashCode(t?.lanes)}"
         if (guiding && t != null && eta != null && tsig != lastTrip) {
             lastTrip = tsig
@@ -813,6 +854,11 @@ class MapScreen(carContext: CarContext, private val holder: CarHolder) : Screen(
     }
 
     private fun icon(res: Int) = CarIcon.Builder(IconCompat.createWithResource(carContext, res)).build()
+
+    private fun settingsAction(): Action = Action.Builder().setIcon(icon(R.drawable.ic_car_settings)).setOnClickListener {
+        val offer = holder.engine?.carOfflineSearchOffer
+        if (offer == null) openSettings() else openOfflineMaps(offer)
+    }.build()
 
     /**
      * The trip card's red button already ends the route, so Android Auto's Stop beside it is left out: only when that button is
@@ -889,7 +935,7 @@ class MapScreen(carContext: CarContext, private val holder: CarHolder) : Screen(
                     if (!demoOn) strip.addAction(reportAction())
                 }
             }
-            strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_car_settings)).setOnClickListener { openSettings() }.build())
+            strip.addAction(settingsAction())
         } else if (!playCar && com.headunit.launcher.ui.CarSearch.open) {
             // the app's search card is over the map: Android Auto's buttons would sit on top of it, so there's just one to close it
             // (which a rotary knob can reach too)
@@ -909,7 +955,7 @@ class MapScreen(carContext: CarContext, private val holder: CarHolder) : Screen(
             // (on a short car screen these are icons, so Android Auto's row of buttons takes less of the map)
             strip.addAction((if (CarLayout.short) Action.Builder().setIcon(icon(R.drawable.ic_car_star)) else Action.Builder().setTitle(L.t("Places")))
                 .setOnClickListener { screenManager.push(PlacesScreen(carContext, holder)) }.build())
-            strip.addAction(Action.Builder().setIcon(icon(R.drawable.ic_car_settings)).setOnClickListener { openSettings() }.build())
+            strip.addAction(settingsAction())
         }
         val mapStrip = ActionStrip.Builder()
             .addAction(Action.PAN)
@@ -1197,11 +1243,27 @@ private fun logoIcon(p: Place): CarIcon? = Logos.cached(Logos.domainFor(p))?.let
  */
 private class CarChainScreen(ctx: CarContext, private val holder: CarHolder) : Screen(ctx) {
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val poll = object : Runnable { override fun run() { invalidate(); val e = holder.engine; if (e != null && e.chain == null && e.chainBusy) handler.postDelayed(this, 500) } }
+    private var rendered: List<Pair<Place, Int?>>? = null
+    private var renderedView: NavEngine.ChainView? = null
+    private var renderedBusy = false
+    private val poll = object : Runnable {
+        override fun run() {
+            val e = holder.engine
+            val view = e?.chain
+            val arrivals = if (e != null && view?.chargers == true && e.chainSort == "late")
+                e.chainSorted().take(25).map { it.place to e.latestChainArrivalPct(it) } else null
+            val busy = e?.chainBusy == true
+            if (view !== renderedView || busy != renderedBusy || arrivals != rendered) {
+                rendered = arrivals; renderedView = view; renderedBusy = busy; invalidate()
+            }
+            handler.postDelayed(this, 1_500)
+        }
+    }
     init {
-        handler.postDelayed(poll, 500)
         lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
-            override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) { handler.removeCallbacks(poll); holder.engine?.let { if (it.chain != null) it.closeChain() } }
+            override fun onStart(owner: androidx.lifecycle.LifecycleOwner) { handler.post(poll) }
+            override fun onStop(owner: androidx.lifecycle.LifecycleOwner) { handler.removeCallbacks(poll) }
+            override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) { holder.engine?.let { if (it.chain != null) it.closeChain() } }
         })
     }
     override fun onGetTemplate(): Template {
@@ -1213,14 +1275,22 @@ private class CarChainScreen(ctx: CarContext, private val holder: CarHolder) : S
             return b.setSingleList(ItemList.Builder().setNoItemsMessage(L.t("No other branches found nearby")).build()).build()
         }
         val limit = try { carContext.getCarService(ConstraintManager::class.java).getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST) } catch (x: Exception) { 6 }
-        // petrol stations with prices: Cheapest and Least detour, in the list's top bar
+        // petrol stations with prices: Cheapest and Least detour, in the list's top bar; chargers: Soonest and Latest instead
         if (view.forStop && view.spots.any { it.price != null }) {
             val cheap = e.chainSort == "cheap"
             b.setActionStrip(androidx.car.app.model.ActionStrip.Builder().addAction(
                 Action.Builder().setTitle(if (cheap) L.t("Least detour") else L.t("Cheapest"))
                     .setOnClickListener { e.sortChainBy(if (cheap) "route" else "cheap"); invalidate() }.build()).build())
+        } else if (view.forStop && view.chargers) {
+            // chargers: the ones ahead soonest, or the ones that leave 15–25% of the battery on arrival
+            val late = e.chainSort == "late"
+            b.setActionStrip(androidx.car.app.model.ActionStrip.Builder().addAction(
+                Action.Builder().setTitle(if (late) L.t("Soonest") else L.t("Latest"))
+                    .setOnClickListener { e.sortChainBy(if (late) "soon" else "late"); invalidate() }.build()).build())
         }
+        val latest = view.chargers && e.chainSort == "late"
         val list = ItemList.Builder()
+        if (latest) list.setNoItemsMessage(L.t("No chargers found with an estimated 15% left."))
         for (s in e.chainSorted().take(limit.coerceIn(1, 25))) {
             // adding a stop: the name, the time it adds, and how far ahead; tapping adds it
             if (view.forStop) {
@@ -1229,7 +1299,8 @@ private class CarChainScreen(ctx: CarContext, private val holder: CarHolder) : S
                 val r = Row.Builder().setTitle(s.place.name)
                     .addText(L.t("+{0} min", Math.max(1, Math.round(s.detour / 60.0).toInt())) + " · " + L.t("{0} ahead", Geo.fmtDist(s.ahead, e.imperial)) + pr)
                     .setImage(logoIcon(s.place) ?: rowIcon(carContext, R.drawable.ic_car_pin, 0xFFEA4335.toInt()))
-                r.setOnClickListener { e.chainAddStop(s); screenManager.popToRoot() }
+                if (latest) e.latestChainArrivalPct(s)?.let { r.addText(L.t("Est. {0}% on arrival at the charger", it)) }
+                r.setOnClickListener { if (e.canUseLatestChain(s)) { e.chainAddStop(s); screenManager.popToRoot() } else invalidate() }
                 list.addItem(r.build())
                 continue
             }
@@ -1577,12 +1648,16 @@ class NearbyScreen(carContext: CarContext, private val holder: CarHolder, privat
     private val handler = Handler(Looper.getMainLooper())
     private var shown: List<com.headunit.launcher.Nearby>? = null
     private var busyShown = true
+    private var shownPack: PackRegion? = null
     private val poll = object : Runnable {
         override fun run() {
             val e = holder.engine
             val r = e?.nearby ?: emptyList()
             val b = e?.nearbyBusy ?: false
-            if (r !== shown || b != busyShown) { shown = r; busyShown = b; invalidate() }
+            val pack = e?.carOfflineSearchOffer
+            if (r !== shown || b != busyShown || pack != shownPack) {
+                shown = r; busyShown = b; shownPack = pack; invalidate()
+            }
             handler.postDelayed(this, 500)
         }
     }
@@ -1609,10 +1684,22 @@ class NearbyScreen(carContext: CarContext, private val holder: CarHolder, privat
         val e = holder.engine
         val items = holder.engine?.nearby ?: emptyList()
         val busy = holder.engine?.nearbyBusy ?: false
+        val pack = e?.carOfflineSearchOffer
+        if (pack != null && e.nearbyKind == kind && items.isEmpty() && !busy) {
+            return MessageTemplate.Builder(L.t("Map servers are busy. Download {0} for offline search.", pack.name))
+                .setTitle(title).setHeaderAction(Action.BACK)
+                .addAction(Action.Builder().setTitle(L.t("Settings")).setOnClickListener {
+                    if (e.consumeCarOfflineSearchOffer(pack)) {
+                        invalidate()
+                        screenManager.push(CarOfflineMapsScreen(carContext, holder, pack))
+                    }
+                }.build()).build()
+        }
         val b = ListTemplate.Builder().setTitle(title).setHeaderAction(Action.BACK)
         if (busy && items.isEmpty()) return b.setLoading(true).build()
         val limit = try { carContext.getCarService(ConstraintManager::class.java).getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST) } catch (x: Exception) { 6 }
-        val list = ItemList.Builder().setNoItemsMessage(L.t("Nothing found nearby"))
+        val latest = e?.nearbyChargersAlongRoute == true && e.nearbySort == "late"
+        val list = ItemList.Builder().setNoItemsMessage(L.t(if (latest) "No chargers found with an estimated 15% left." else "Nothing found nearby"))
         for (n in items.take(limit.coerceIn(1, 12))) {
             val r = Row.Builder().setTitle(n.place.name).setImage(rowIcon(carContext, iconRes, tint))
             val bits = ArrayList<String>()
@@ -1620,12 +1707,16 @@ class NearbyScreen(carContext: CarContext, private val holder: CarHolder, privat
             // (the local way: 139.9p, €1.789, 189.9c; it always said "p" before, even for euro prices)
             n.price?.let { bits += com.headunit.launcher.fmtFuelPrice(it, n.unit) }
             if (n.free.isNotBlank()) bits += n.free
+            // (a charger whose connectors aren't mapped says so instead of the arrival estimate; the car list has one colour per row)
+            if (e?.nearbyKind == "charging" && n.plugs.isEmpty()) bits += L.t("Unknown connector")
+            else n.estimatedArrivalPct?.let { bits += L.t("Est. {0}% on arrival at the charger", it) }
             if (n.detourMin >= 0) bits += "+${n.detourMin} min"
             if (n.extra.isNotBlank()) bits += n.extra
             r.addText(bits.joinToString(" · "))
             if (n.place.sub.isNotBlank()) r.addText(n.place.sub)
             r.setOnClickListener {
                 val en = holder.engine ?: return@setOnClickListener
+                if (!en.canUseLatestNearby(n)) { invalidate(); return@setOnClickListener }
                 // one of your folders: its own list (the car's back button comes back here)
                 if (n.place.web.startsWith("folder:")) {
                     screenManager.push(NearbyScreen(carContext, holder, kind.substringBefore(':') + ":" + n.place.web.removePrefix("folder:")))
@@ -1638,6 +1729,49 @@ class NearbyScreen(carContext: CarContext, private val holder: CarHolder, privat
             list.addItem(r.build())
         }
         return b.setSingleList(list.build()).build()
+    }
+}
+
+/** Offline maps settings for the offered area. Opening it does not start a download. */
+private class CarOfflineMapsScreen(ctx: CarContext, private val holder: CarHolder, private val pack: PackRegion) : Screen(ctx) {
+    private val handler = Handler(Looper.getMainLooper())
+    private var requested = false
+    private var shownState: Triple<Boolean, Int, String>? = null
+
+    private fun state() = holder.engine?.let { e -> Triple(e.packBusy, e.packRev, if (requested && !e.packBusy) e.packStatus else "") }
+    private val poll = object : Runnable {
+        override fun run() {
+            val next = state()
+            if (shownState != next) { shownState = next; invalidate() }
+            handler.postDelayed(this, 1_000)
+        }
+    }
+    init {
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) { handler.post(poll) }
+            override fun onStop(owner: LifecycleOwner) { handler.removeCallbacks(poll) }
+        })
+    }
+
+    override fun onGetTemplate(): Template {
+        val e = holder.engine
+        val installed = e?.installedPacks()?.contains(pack.id) == true
+        val text = when {
+            installed -> L.t("{0} is already downloaded", pack.name)
+            e?.packBusy == true -> L.t("Downloading…")
+            requested && e != null && e.packStatus.isNotBlank() -> e.packStatus
+            else -> pack.name + "\n" + L.t("Best done on Wi-Fi: a country is usually 1 to 4 GB")
+        }
+        val b = MessageTemplate.Builder(text).setTitle(L.t("Offline maps")).setHeaderAction(Action.BACK)
+        if (e != null && !installed && !e.packBusy) b.addAction(Action.Builder().setTitle(L.t("Download"))
+            .setOnClickListener(ParkedOnlyOnClickListener.create {
+                if (holder.engine === e && !e.packBusy && pack.id !in e.installedPacks()) {
+                    requested = true
+                    e.downloadRegion(pack)
+                    invalidate()
+                }
+            }).build())
+        return b.build()
     }
 }
 

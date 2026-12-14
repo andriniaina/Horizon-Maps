@@ -21,11 +21,31 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.headunit.launcher.Geo
+import com.headunit.launcher.L
 import com.headunit.launcher.NavEngine
 
 /** The app is showing in Android's small picture-in-picture window (a phone, on a route, with another app in front; #301). */
 object PipUi {
     var on by mutableStateOf(false)
+}
+
+/**
+ * A request from the engine to open Settings on a section (the settings screen is the app's, so the engine can't open it itself).
+ * Set [section] and the app opens Settings there, then clears it; [highlight] names the row to light up.
+ */
+object SettingsRequest {
+    const val OFFLINE_MAPS_SECTION = 12
+
+    fun openOfflineMapDownload(packName: String) = open(OFFLINE_MAPS_SECTION, L.t("Download {0}", packName))
+    fun openChargingPoints() = open(OFFLINE_MAPS_SECTION, "Charging points")
+
+    var section by mutableStateOf<Int?>(null)
+    var highlight by mutableStateOf<String?>(null)
+
+    fun open(section: Int, highlight: String? = null) {
+        this.highlight = highlight
+        this.section = section
+    }
 }
 
 /**

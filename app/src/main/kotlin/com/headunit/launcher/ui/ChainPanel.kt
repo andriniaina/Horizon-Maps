@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -103,6 +104,23 @@ internal fun SeeAllRow(engine: NavEngine, q: String, count: Int, onOpen: () -> U
     }
 }
 
+@Composable
+private fun ChargerLiveInfo(live: NavEngine.ChargerLive?) {
+    if (live == null) return
+    val c = LocalVw.current
+    val counts = live.counts
+    Text(
+        if (counts == null) L.t("No live info") else L.t("{0} of {1} free", counts.first, counts.second),
+        color = when {
+            counts == null -> c.sub
+            // (dark tones on the light theme: the pale ones were unreadable there)
+            counts.first == 0 -> if (c.dark) Color(0xFFFFA8A2) else Color(0xFFB3261E)
+            else -> if (c.dark) Color(0xFF9BE3B0) else Color(0xFF1B6B35)
+        },
+        fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
+}
+
 private fun mins(secs: Double) = Math.max(1, Math.round(secs / 60.0).toInt())
 
 /** A branch's road and area from its address: "Portswood Road" and "Portswood, Southampton". */
@@ -142,10 +160,11 @@ internal fun ChainPanel(engine: NavEngine, modifier: Modifier) {
                 }
             },
         )
-        // the order: Quickest (drive time now), Nearest, On my route (while driving somewhere)
-        // (adding a stop: least detour, soonest along the way, nearest to you)
+        // the order while adding a stop: least detour, soonest along the way, nearest to you, and for chargers latest (15–25% of the
+        // battery left on arrival); elsewhere: Quickest (drive time now), Nearest, On my route (while driving somewhere)
         val sorts = if (view.forStop) listOfNotNull("route" to L.t("Least detour"), if (view.spots.any { it.price != null }) "cheap" to L.t("Cheapest") else null,
-            "soon" to L.t("Soonest"), "near" to L.t("Nearest")) else buildList {
+            "soon" to L.t("Soonest"), "near" to L.t("Nearest"),
+            if (view.chargers) "late" to L.t("Latest") else null) else buildList {
             if (view.spots.any { it.secs >= 0 }) add("quick" to L.t("Quickest"))
             add("near" to L.t("Nearest"))
             if (view.spots.any { it.detour >= 0 }) add("route" to L.t("On my route"))
@@ -159,10 +178,30 @@ internal fun ChainPanel(engine: NavEngine, modifier: Modifier) {
                 }
             }
         }
+        view.chargerPackOffer?.let { pack ->
+            Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Text(L.t("Connector types come with them, so chargers that fit your car are picked out. In Offline maps › Chargers"),
+                    color = c.sub, fontSize = 12.sp)
+                Text(L.t("Download the charging points ({0})", pack.name), color = c.accent, fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { SettingsRequest.openChargingPoints() }.padding(vertical = 6.dp))
+            }
+        }
         val list = engine.chainSorted()
+        val latest = view.chargers && engine.chainSort == "late"
+        if (latest) {
+            Text(L.t("Chargers you reach with 15–25% battery left, furthest first"), color = c.sub, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            if (list.isEmpty()) Text(L.t("No chargers found with an estimated 15% left."), color = c.sub, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+        }
         // the cheapest price on the list, shown in green
         val low = view.spots.mapNotNull { it.price }.minOrNull()
-        LazyColumn(Modifier.padding(top = 10.dp).fillMaxWidth().weight(1f, fill = false)) {
+        // a new order (Least detour, Soonest, Nearest, Latest…) starts the list at the top: keeping the old scroll left it halfway
+        // down, with nothing on screen to say why
+        val listState = rememberLazyListState()
+        var shownSort by remember { mutableStateOf(engine.chainSort) }
+        LaunchedEffect(engine.chainSort) {
+            if (engine.chainSort != shownSort) { shownSort = engine.chainSort; listState.scrollToItem(0) }
+        }
+        LazyColumn(state = listState, modifier = Modifier.padding(top = 10.dp).fillMaxWidth().weight(1f, fill = false)) {
             items(list, key = { "${it.place.pos.lat},${it.place.pos.lon}" }) { s ->
                 val sel = engine.chainSel === s
                 val (road, area) = roadOf(s.place)
@@ -177,7 +216,8 @@ internal fun ChainPanel(engine: NavEngine, modifier: Modifier) {
                     val mn = mins(s.detour)
                     val tint = if (mn <= 2) Color(0xFF5FBF6A) else if (mn >= 8) Color(0xFFE08A00) else c.text
                     val body: @Composable () -> Unit = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(modifier = if (sel && view.chargers) Modifier.clickable { engine.selectChain(s) } else Modifier,
+                            verticalAlignment = Alignment.CenterVertically) {
                             PlaceLogo(s.place, 38.dp) {
                                 Box(Modifier.size(38.dp).clip(CircleShape).background(c.tile), contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Place, null, tint = Color(0xFFEA4335), modifier = Modifier.size(20.dp)) }
                             }
@@ -185,7 +225,12 @@ internal fun ChainPanel(engine: NavEngine, modifier: Modifier) {
                                 Text(s.place.name, color = c.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(where, color = c.sub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (s.chargerExtra.isNotBlank()) Text(s.chargerExtra, color = c.sub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (s.chargerFree.isNotBlank()) Text(s.chargerFree, color = if (s.chargerFree.startsWith("0 of")) Color(0xFFF2C2BF) else Color(0xFF9BE3B0), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                // (a charger whose connectors aren't mapped says so instead of the arrival estimate)
+                                if (s.plugs.isEmpty()) Text(L.t("Unknown connector"), color = Bad, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                else if (latest) engine.latestChainArrivalPct(s)?.let {
+                                    Text(L.t("Est. {0}% on arrival at the charger", it), color = c.text, fontSize = 13.sp, maxLines = 1)
+                                }
+                                if (sel) ChargerLiveInfo(s.chargerLive)
                             }
                             // a price: the price, with the detour small under it; no price: the detour as before
                             val pr = s.price
@@ -217,7 +262,6 @@ internal fun ChainPanel(engine: NavEngine, modifier: Modifier) {
                                 Text(road, color = c.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (area.isNotEmpty()) Text(area, color = c.sub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (s.chargerExtra.isNotBlank()) Text(s.chargerExtra, color = c.sub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (s.chargerFree.isNotBlank()) Text(s.chargerFree, color = if (s.chargerFree.startsWith("0 of")) Color(0xFFF2C2BF) else Color(0xFF9BE3B0), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(extra ?: time ?: dist, color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)

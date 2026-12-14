@@ -646,7 +646,9 @@ fun PlannedCard(engine: NavEngine) {
 /** Route options row: a good place to fill up on a long trip. */
 @Composable
 fun FuelSuggestionRow(engine: NavEngine) {
-    val n = engine.fuelSuggestion ?: return
+    val n = engine.fuelSuggestion?.takeIf(engine::canUseFuelSuggestion) ?: return
+    val arrival = engine.latestSuggestionArrivalPct(n)?.let { L.t("Est. {0}% on arrival at the charger", it) }
+        ?: n.extra.takeIf { it.startsWith("arrive") }
     val c = LocalVw.current
     Row(
         Modifier.floating(50.dp).padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -654,10 +656,14 @@ fun FuelSuggestionRow(engine: NavEngine) {
     ) {
         Text(if (engine.prefs.s(PreferenceKeys.FUEL_TYPE, "E10") == "EV") L.t("Charging stop") else L.t("Fuel stop"), color = Good, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(
-            n.place.name + " · " + Geo.fmtDist(n.dist, engine.imperial) + " in" + (if (n.price != null) " · " + com.headunit.launcher.fmtFuelPrice(n.price, n.unit) else "") + (if (n.detourMin >= 0) L.t(" · +{0} min", n.detourMin) else "") + (if (n.extra.startsWith("arrive")) " · " + n.extra else ""),
+            n.place.name + " · " + Geo.fmtDist(engine.latestSuggestionDistance(n), engine.imperial) + " in" +
+                (if (n.price != null) " · " + com.headunit.launcher.fmtFuelPrice(n.price, n.unit) else "") +
+                (if (n.detourMin >= 0) L.t(" · +{0} min", n.detourMin) else "") + (arrival?.let { " · $it" } ?: ""),
             color = c.text, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).widthIn(max = 420.dp),
         )
-        Pill(L.t("Add stop"), false, { engine.addStop(n.place); engine.fuelSuggestion = null })
+        Pill(L.t("Add stop"), false, {
+            if (engine.canUseFuelSuggestion(n)) { engine.addStop(n.place); engine.fuelSuggestion = null }
+        })
     }
 }
 

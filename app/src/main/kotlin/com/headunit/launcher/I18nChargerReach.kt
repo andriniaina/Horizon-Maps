@@ -1,0 +1,58 @@
+package com.headunit.launcher
+
+/** Latest charger list: what it shows, its empty state, and each charger's estimated arrival. */
+internal object I18nChargerReach {
+    private val keys = listOf("Chargers you reach with 15–25% battery left, furthest first", "No chargers found with an estimated 15% left.", "Est. {0}% on arrival at the charger")
+    private val translations = mapOf(
+        "nl" to listOf("Laadpunten die u met 15–25% accu bereikt, verst eerst", "Geen laadpunten gevonden met naar schatting 15% over.", "Ca. {0}% bij aankomst bij de laadpaal"),
+        "de" to listOf("Ladestationen, die Sie mit 15–25% Akku erreichen, die weiteste zuerst", "Keine Ladestationen mit voraussichtlich mindestens 15% Restladung gefunden.", "Ca. {0}% bei Ankunft an der Ladestation"),
+        "fr" to listOf("Bornes que vous atteignez avec 15–25% de batterie, la plus loin d’abord", "Aucune borne trouvée avec au moins 15% estimés à l’arrivée.", "Env. {0}% à l’arrivée à la borne"),
+        "es" to listOf("Cargadores a los que llega con un 15–25% de batería, el más lejano primero", "No se encontraron cargadores con un 15% estimado al llegar.", "Aprox. {0}% al llegar al cargador"),
+        "esar" to listOf("Cargadores a los que llegás con un 15–25% de batería, el más lejano primero", "No se encontraron cargadores con un 15% estimado al llegar.", "Aprox. {0}% al llegar al cargador"),
+        "esmx" to listOf("Cargadores a los que llegas con un 15–25% de batería, el más lejano primero", "No se encontraron cargadores con un 15% estimado al llegar.", "Aprox. {0}% al llegar al cargador"),
+        "it" to listOf("Colonnine che raggiungi con il 15–25% di batteria, la più lontana per prima", "Nessuna colonnina trovata con almeno il 15% di carica stimata all’arrivo.", "Circa {0}% all’arrivo alla colonnina"),
+        "pt" to listOf("Carregadores que alcança com 15–25% de bateria, o mais longe primeiro", "Nenhum carregador encontrado com 15% de bateria estimada à chegada.", "Cerca de {0}% à chegada ao carregador"),
+        "ptbr" to listOf("Carregadores que você alcança com 15–25% de bateria, o mais distante primeiro", "Nenhum carregador encontrado com 15% de bateria estimada na chegada.", "Cerca de {0}% na chegada ao carregador"),
+        "pl" to listOf("Ładowarki, do których dojedziesz z 15–25% baterii, najdalsza pierwsza", "Nie znaleziono ładowarek z szacowanym zapasem 15% baterii.", "Ok. {0}% po dojeździe do ładowarki"),
+        "th" to listOf("สถานีที่คุณไปถึงโดยเหลือแบตเตอรี่ 15–25% เรียงจากไกลสุดก่อน", "ไม่พบสถานีที่คาดว่าจะเหลือแบตเตอรี่อย่างน้อย 15%", "เมื่อถึงสถานีเหลือประมาณ {0}%"),
+        "ja" to listOf("到着時にバッテリーが15〜25%残る充電器を、遠い順に表示", "到着時に15%以上残る見込みの充電器が見つかりません。", "充電器到着時 約{0}%"),
+        "id" to listOf("Pengisi daya yang Anda capai dengan sisa baterai 15–25%, paling jauh lebih dulu", "Tidak ada pengisi daya dengan perkiraan sisa baterai minimal 15%.", "Perkiraan {0}% saat tiba di pengisi daya"),
+        "bg" to listOf("Станции, до които стигате с 15–25% батерия, най-далечната първа", "Няма намерени станции с очакван остатък поне 15%.", "Около {0}% при пристигане на станцията"),
+        "sl" to listOf("Polnilnice, do katerih pridete s 15–25% baterije, najbolj oddaljena prva", "Ni najdenih polnilnic s predvidenimi vsaj 15% baterije.", "Pribl. {0}% ob prihodu na polnilnico"),
+        "ro" to listOf("Stații la care ajungi cu 15–25% baterie, cea mai îndepărtată prima", "Nu s-au găsit stații cu cel puțin 15% estimat la sosire.", "Aprox. {0}% la sosire la stație"),
+        "eu" to listOf("Iristean %15–25 bateria geratzen zaizun kargaguneak, urrunena lehenengo", "Ez da aurkitu iristean %15eko bateria aurreikusten duen kargagunerik.", "%{0} inguru kargagunean iristean"),
+        "zh" to listOf("抵達時還剩 15–25% 電量的充電站，最遠的排前面", "找不到預計抵達時至少剩 15% 電量的充電站。", "預計抵達充電站時剩 {0}%"),
+        "zhhk" to listOf("抵達時仍剩 15–25% 電量的充電站，最遠的排前面", "找不到預計到達時至少剩 15% 電量的充電站。", "預計到達充電站時剩 {0}%"),
+        "zhs" to listOf("到达时还剩 15–25% 电量的充电站，最远的排在前面", "未找到预计到达时至少剩 15% 电量的充电站。", "预计到达充电站时剩 {0}%"),
+        "el" to listOf("Σταθμοί που φτάνετε με 15–25% μπαταρίας, ο πιο μακρινός πρώτος", "Δεν βρέθηκαν σταθμοί με εκτιμώμενο υπόλοιπο τουλάχιστον 15%.", "Περίπου {0}% στην άφιξη στον σταθμό"),
+        "cs" to listOf("Nabíječky, ke kterým dojedete s 15–25% baterie, nejvzdálenější první", "Nenalezeny nabíječky s odhadem nejméně 15% baterie.", "Asi {0}% při příjezdu k nabíječce"),
+        "fi" to listOf("Latausasemat, joille saavut 15–25% akulla, kaukaisin ensin", "Latausasemia ei löytynyt arvioidulla 15%:n varauksella.", "Arviolta {0}% latausasemalle saavuttaessa"),
+        "sk" to listOf("Nabíjačky, ku ktorým prídete s 15–25% batérie, najvzdialenejšia prvá", "Nenašli sa nabíjačky s odhadom aspoň 15% batérie.", "Približne {0}% pri príchode k nabíjačke"),
+        "da" to listOf("Ladere, du når med 15–25% batteri, den længst væk først", "Ingen ladere fundet med anslået mindst 15% tilbage.", "Ca. {0}% ved ankomst til laderen"),
+        "hr" to listOf("Punionice do kojih dolazite s 15–25% baterije, najudaljenija prva", "Nema punionica s procjenom barem 15% baterije.", "Oko {0}% pri dolasku na punionicu"),
+        "bs" to listOf("Punionice do kojih dolazite s 15–25% baterije, najudaljenija prva", "Nema punionica s procjenom najmanje 15% baterije.", "Oko {0}% pri dolasku na punionicu"),
+        "sr" to listOf("Пуњачи до којих долазите са 15–25% батерије, најдаљи први", "Нема пуњача са процењених најмање 15% батерије.", "Око {0}% при доласку на пуњач"),
+        "ms" to listOf("Pengecas yang anda capai dengan baki bateri 15–25%, paling jauh dahulu", "Tiada pengecas dengan anggaran baki bateri sekurang-kurangnya 15%.", "Anggaran {0}% semasa tiba di pengecas"),
+        "hu" to listOf("Töltők, ahova 15–25% akkuval érkezik, a legtávolabbi elöl", "Nem található töltő becsült 15% maradék töltéssel.", "Kb. {0}% a töltőhöz érkezéskor"),
+        "tr" to listOf("Vardığınızda %15–25 pil kalan istasyonlar, en uzak olan önce", "Varışta tahmini %15 pil bırakan şarj noktası bulunamadı.", "Şarj noktasına varışta yaklaşık %{0}"),
+        "ar" to listOf("شواحن تصل إليها وتبقى لديك 15–25% من البطارية، الأبعد أولًا", "لم يتم العثور على شواحن يُتوقع الوصول إليها مع بقاء 15% على الأقل.", "نحو {0}% عند الوصول إلى الشاحن"),
+        "he" to listOf("עמדות שאליהן מגיעים עם 15–25% סוללה, הרחוקה ביותר קודם", "לא נמצאו עמדות עם יתרה משוערת של לפחות 15% בהגעה.", "כ־{0}% בהגעה לעמדה"),
+        "ur" to listOf("وہ چارجر جن تک پہنچنے پر 15–25% بیٹری باقی رہتی ہے، سب سے دور پہلے", "کوئی چارجر نہیں ملا جہاں پہنچنے پر کم از کم 15% بیٹری باقی رہنے کا اندازہ ہو۔", "چارجر پر پہنچنے پر تقریباً {0}%"),
+        "sv" to listOf("Laddare du når med 15–25% batteri kvar, längst bort först", "Inga laddare hittades med uppskattat minst 15% kvar.", "Ca {0}% vid ankomst till laddaren"),
+        "kn" to listOf("ತಲುಪುವಾಗ 15–25% ಬ್ಯಾಟರಿ ಉಳಿಯುವ ಚಾರ್ಜರ್‌ಗಳು, ಅತ್ಯಂತ ದೂರದ್ದು ಮೊದಲು", "ಅಂದಾಜು ಕನಿಷ್ಠ 15% ಬ್ಯಾಟರಿ ಉಳಿಯುವ ಚಾರ್ಜರ್‌ಗಳು ಸಿಗಲಿಲ್ಲ.", "ಚಾರ್ಜರ್ ತಲುಪುವಾಗ ಅಂದಾಜು {0}%"),
+        "mr" to listOf("पोहोचताना 15–25% बॅटरी उरेल असे चार्जर, सर्वात दूरचा आधी", "अंदाजे किमान 15% बॅटरी उरेल असा चार्जर सापडला नाही.", "चार्जरवर पोहोचताना सुमारे {0}%"),
+        "nb" to listOf("Ladere du når med 15–25% batteri, lengst unna først", "Fant ingen ladere med anslått minst 15% igjen.", "Ca. {0}% ved ankomst til laderen"),
+        "ru" to listOf("Станции, до которых доедете с 15–25% заряда, самая дальняя первая", "Не найдено станций с расчётным остатком не менее 15%.", "Около {0}% по прибытии на станцию"),
+        "uk" to listOf("Станції, до яких доїдете з 15–25% заряду, найдальша першою", "Не знайдено станцій із розрахунковим залишком від 15%.", "Близько {0}% після прибуття на станцію"),
+        "vi" to listOf("Trạm bạn đến được khi còn 15–25% pin, xa nhất trước", "Không tìm thấy trạm sạc dự kiến còn ít nhất 15% pin.", "Khoảng {0}% khi đến trạm sạc"),
+        "ml" to listOf("എത്തുമ്പോൾ 15–25% ബാറ്ററി ശേഷിക്കുന്ന ചാർജറുകൾ, ഏറ്റവും ദൂരെയുള്ളത് ആദ്യം", "കുറഞ്ഞത് 15% ബാറ്ററി ശേഷിക്കുമെന്ന് കണക്കാക്കുന്ന ചാർജറുകൾ കണ്ടെത്തിയില്ല.", "ചാർജറിൽ എത്തുമ്പോൾ ഏകദേശം {0}%"),
+        "ta" to listOf("சென்றடையும்போது 15–25% மின்கலம் மிஞ்சும் சார்ஜர்கள், தொலைவில் உள்ளது முதலில்", "குறைந்தது 15% மின்கலம் மிஞ்சும் என மதிப்பிடப்படும் சார்ஜர்கள் கிடைக்கவில்லை.", "சார்ஜரை அடையும்போது சுமார் {0}%"),
+        "te" to listOf("చేరుకున్నప్పుడు 15–25% బ్యాటరీ మిగిలే ఛార్జర్లు, అత్యంత దూరంలో ఉన్నది ముందు", "కనీసం 15% బ్యాటరీ మిగులుతుందని అంచనా ఉన్న ఛార్జర్లు దొరకలేదు.", "ఛార్జర్‌కు చేరుకునే సమయానికి సుమారు {0}%"),
+        "ko" to listOf("도착할 때 배터리가 15–25% 남는 충전소, 먼 순서로", "도착 시 배터리가 15% 이상 남을 것으로 예상되는 충전소를 찾지 못했습니다.", "충전소 도착 시 약 {0}%"),
+        "ca" to listOf("Carregadors on arribes amb un 15–25% de bateria, el més llunyà primer", "No s’han trobat carregadors amb un mínim estimat del 15% en arribar.", "Aprox. {0}% en arribar al carregador"),
+        "sq" to listOf("Karikuesit ku arrini me 15–25% bateri, më i largëti i pari", "Nuk u gjet asnjë karikues me të paktën 15% bateri të parashikuar.", "Rreth {0}% në mbërritje te karikuesi"),
+        "mk" to listOf("Полначи до кои стигнувате со 15–25% батерија, најдалечниот прв", "Нема полначи со проценети најмалку 15% преостаната батерија.", "Околу {0}% при пристигнување на полначот"),
+    )
+
+    fun rows(code: String): List<Pair<String, String>> = keys.zip(translations[code].orEmpty())
+}

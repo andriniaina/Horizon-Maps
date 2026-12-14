@@ -574,6 +574,10 @@ internal object PreferenceKeys {
     const val EV_CHARGE_PCT = "evcharge"
     const val EV_MIN_ARRIVE = "evminarr"
     const val EV_MIN_KW = "evminkw"
+    /** The car's own charger connectors, pipe-separated ("CCS|Type 2"). Empty = any connector, so nothing is filtered. */
+    const val EV_PLUGS = "evplugs"
+    /** Charge as late as the battery safely allows (15–25% on arrival) instead of stopping at the smallest detour. */
+    const val EV_LATE_CHARGE = "evlate"
     const val EV_PROVIDERS = "evproviders"
     /** Chargers along a route: the most minutes of detour to show, 0 for the usual (#343). */
     const val EV_DETOUR_MIN = "evdetourmin"

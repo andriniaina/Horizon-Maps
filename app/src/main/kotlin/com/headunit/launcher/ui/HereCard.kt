@@ -235,7 +235,11 @@ internal fun HereCardView(engine: NavEngine, h: NavEngine.HereCard, maxH: androi
                 if (hrs.isNotBlank()) DetailLine(Icons.Rounded.Schedule, hrs)
                 // (how far and when you'd arrive are under the name now)
                 if (h.fuelPrice.isNotBlank()) HighlightLine(Icons.Rounded.LocalGasStation, Color(0xFFEA4335), L.t("Fuel"), h.fuelPrice)
-                if (!d?.plugs.isNullOrEmpty()) HighlightLine(Icons.Rounded.EvStation, Color(0xFF34A853), L.t("Charger"), d!!.plugs.joinToString(" · "))
+                // (a charger whose connectors nobody mapped says so in red: no guess is better than a wrong plug)
+                if (d?.kind == "charging") {
+                    if (d.plugs.isEmpty()) HighlightLine(Icons.Rounded.EvStation, Color(0xFF34A853), L.t("Charger"), L.t("Unknown connector"), valueColor = Bad)
+                    else HighlightLine(Icons.Rounded.EvStation, Color(0xFF34A853), L.t("Charger"), d.plugs.joinToString(" · "))
+                }
                 if (dropped && h.land.isNotBlank()) DetailLine(landIcon(h.landClass, false), h.land)
             }
         }
@@ -264,14 +268,14 @@ private fun DetailLine(icon: ImageVector, text: String) {
 }
 
 @Composable
-private fun HighlightLine(icon: ImageVector, tint: Color, label: String, value: String) {
+private fun HighlightLine(icon: ImageVector, tint: Color, label: String, value: String, valueColor: Color = Good) {
     val c = LocalVw.current
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.tile).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         Text(label, color = c.text, fontSize = 13.sp, maxLines = 1)
         Spacer(Modifier.width(10.dp))
-        Text(value, color = Good, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
+        Text(value, color = valueColor, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
     }
 }
 

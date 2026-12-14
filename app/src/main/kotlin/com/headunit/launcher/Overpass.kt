@@ -11,7 +11,10 @@ data class Nearby(val place: Place, val dist: Double, val extra: String, val pri
                   /** A charger's id for TomTom's live availability (empty when not known). */
                   val chargeId: String = "",
                   /** Live availability for a charger: "8 of 12 free", "No live info", or empty while not asked. */
-                  val free: String = "")
+                  val free: String = "",
+                  /** A charger's connectors, as [Plugs] names (empty when the data doesn't say). */
+                  val plugs: List<String> = emptyList(),
+                  val chargerOffM: Double = 0.0, val estimatedArrivalPct: Int? = null)
 
 /** A fuel price the local way: "139.9p" in the UK, "€1.789" in the euro countries. [price] is in pence or cents a litre. */
 fun fmtFuelPrice(price: Double, unit: String): String = when (unit) {
@@ -670,7 +673,6 @@ object Overpass {
                     tags.optString("opening_hours").takeIf { it.isNotBlank() }?.let { extra += it }
                 }
                 "charging" -> {
-                    val sockets = ArrayList<String>()
                     var maxKw = 0.0
                     val it2 = tags.keys()
                     while (it2.hasNext()) {
@@ -680,16 +682,15 @@ object Overpass {
                             val v = m.groupValues[1].toDoubleOrNull() ?: 0.0
                             maxKw = kotlin.math.max(maxKw, if (m.groupValues[2].equals("W", true)) v / 1000.0 else v)
                         }
-                        if (k.startsWith("socket:") && k.count { ch -> ch == ':' } == 1) {
-                            val nice = k.removePrefix("socket:").replace("_", " ")
-                            val cnt = tags.optString(k)
-                            sockets += if (cnt.toIntOrNull() != null) "$nice ×$cnt" else nice
-                        }
                     }
                     if (maxKw > 0) extra += "${Math.round(maxKw)} kW"
-                    if (sockets.isNotEmpty()) extra += sockets.take(3).joinToString(", ")
+                    // (the connector names as [Plugs] has them, so the connectors picked in Settings can match them)
+                    val plugs = Plugs.sockets(tagMap(tags))
+                    if (plugs.isNotEmpty()) extra += plugs.take(3).joinToString(", ")
                     tags.optString("capacity").takeIf { it.isNotBlank() }?.let { extra += "$it points" }
                     tags.optString("operator").takeIf { it.isNotBlank() && it != name }?.let { extra += it }
+                    out += Nearby(Place(name, tags.optString("addr:street"), pos), Geo.dist(c, pos), extra.joinToString(" · "), plugs = plugs)
+                    continue
                 }
                 "parking" -> {
                     // the price where it's mapped ("£1.80/hr"), else just paid or free; then opening hours and spaces
@@ -720,6 +721,12 @@ object Overpass {
             }
             out += Nearby(Place(name, tags.optString("addr:street"), pos), Geo.dist(c, pos), extra.joinToString(" · "))
         }
+        return out
+    }
+
+    private fun tagMap(tags: JSONObject): Map<String, String> {
+        val out = HashMap<String, String>(tags.length())
+        for (k in tags.keys()) out[k] = tags.optString(k)
         return out
     }
 }

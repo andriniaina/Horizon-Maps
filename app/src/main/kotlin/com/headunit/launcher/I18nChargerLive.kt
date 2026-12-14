@@ -1,0 +1,58 @@
+package com.headunit.launcher
+
+/** Nearby-search fallback and the live connector badge on a charger row. */
+internal object I18nChargerLive {
+    private val keys = listOf("Map servers are busy. Download {0} for offline search.", "{0} of {1} free", "No live info")
+    private val translations = mapOf(
+        "nl" to listOf("De kaartservers zijn bezet. Download {0} om offline te zoeken.", "{0} van {1} vrij", "Geen livegegevens"),
+        "de" to listOf("Die Kartenserver sind ausgelastet. Laden Sie {0} für die Offline-Suche herunter.", "{0} von {1} frei", "Keine Live-Daten"),
+        "fr" to listOf("Les serveurs cartographiques sont saturés. Téléchargez {0} pour chercher hors ligne.", "{0} sur {1} libres", "Pas de données en direct"),
+        "es" to listOf("Los servidores de mapas están ocupados. Descargue {0} para buscar sin conexión.", "{0} de {1} libres", "Sin datos en directo"),
+        "esmx" to listOf("Los servidores de mapas están ocupados. Descarga {0} para buscar sin conexión.", "{0} de {1} libres", "Sin datos en tiempo real"),
+        "esar" to listOf("Los servidores de mapas están ocupados. Descargá {0} para buscar sin conexión.", "{0} de {1} libres", "Sin datos en tiempo real"),
+        "it" to listOf("I server delle mappe sono occupati. Scarica {0} per cercare offline.", "{0} su {1} liberi", "Nessun dato in tempo reale"),
+        "pt" to listOf("Os servidores de mapas estão ocupados. Transfira {0} para pesquisar offline.", "{0} de {1} livres", "Sem dados em tempo real"),
+        "ptbr" to listOf("Os servidores de mapas estão ocupados. Baixe {0} para buscar offline.", "{0} de {1} livres", "Sem dados em tempo real"),
+        "pl" to listOf("Serwery map są zajęte. Pobierz {0}, aby wyszukiwać offline.", "{0} z {1} wolnych", "Brak danych na żywo"),
+        "th" to listOf("เซิร์ฟเวอร์แผนที่ไม่ว่าง ดาวน์โหลด {0} เพื่อค้นหาแบบออฟไลน์", "ว่าง {0} จาก {1} ช่อง", "ไม่มีข้อมูลสด"),
+        "ja" to listOf("地図サーバーが混雑しています。オフライン検索には {0} をダウンロードしてください。", "{1} 口中 {0} 口が空き", "リアルタイム情報なし"),
+        "id" to listOf("Server peta sedang sibuk. Unduh {0} untuk mencari secara offline.", "{0} dari {1} tersedia", "Tidak ada info langsung"),
+        "bg" to listOf("Сървърите за карти са заети. Изтеглете {0}, за да търсите офлайн.", "{0} от {1} свободни", "Няма данни в реално време"),
+        "sl" to listOf("Strežniki zemljevidov so zasedeni. Prenesite {0} za iskanje brez povezave.", "{0} od {1} prostih", "Ni podatkov v živo"),
+        "ro" to listOf("Serverele de hărți sunt ocupate. Descarcă {0} pentru a căuta offline.", "{0} din {1} libere", "Fără date în timp real"),
+        "eu" to listOf("Mapa-zerbitzariak lanpetuta daude. Deskargatu {0} lineaz kanpo bilatzeko.", "{1}tik {0} libre", "Ez dago uneko daturik"),
+        "zh" to listOf("地圖伺服器忙碌中。下載 {0} 即可離線搜尋。", "{1} 個中有 {0} 個可用", "沒有即時資訊"),
+        "zhhk" to listOf("地圖伺服器繁忙。下載 {0} 即可離線搜尋。", "{1} 個中有 {0} 個可用", "沒有即時資料"),
+        "zhs" to listOf("地图服务器繁忙。下载 {0} 即可离线搜索。", "{1} 个中有 {0} 个可用", "暂无实时信息"),
+        "el" to listOf("Οι διακομιστές χαρτών είναι απασχολημένοι. Κατεβάστε το {0} για αναζήτηση εκτός σύνδεσης.", "{0} από {1} ελεύθερες", "Χωρίς ζωντανά δεδομένα"),
+        "cs" to listOf("Mapové servery jsou vytížené. Stáhněte {0} pro vyhledávání offline.", "{0} z {1} volných", "Bez živých údajů"),
+        "fi" to listOf("Karttapalvelimet ovat ruuhkautuneet. Lataa alue {0} offline-hakua varten.", "{0}/{1} vapaana", "Ei reaaliaikaista tietoa"),
+        "sk" to listOf("Mapové servery sú vyťažené. Stiahnite si {0} na vyhľadávanie offline.", "{0} z {1} voľných", "Bez živých údajov"),
+        "da" to listOf("Kortserverne er optaget. Hent {0} for at søge offline.", "{0} af {1} ledige", "Ingen livedata"),
+        "hr" to listOf("Poslužitelji karata su zauzeti. Preuzmite {0} za pretraživanje izvan mreže.", "{0} od {1} slobodno", "Nema podataka uživo"),
+        "bs" to listOf("Serveri mapa su zauzeti. Preuzmite {0} za pretragu van mreže.", "{0} od {1} slobodno", "Nema podataka uživo"),
+        "sr" to listOf("Сервери мапа су заузети. Преузмите {0} за претрагу ван мреже.", "{0} од {1} слободно", "Нема података уживо"),
+        "ms" to listOf("Pelayan peta sedang sibuk. Muat turun {0} untuk mencari di luar talian.", "{0} daripada {1} kosong", "Tiada maklumat langsung"),
+        "hu" to listOf("A térképszerverek túlterheltek. Töltse le ezt a területet az offline kereséshez: {0}.", "{0}/{1} szabad", "Nincs élő adat"),
+        "tr" to listOf("Harita sunucuları meşgul. Çevrimdışı arama için {0} haritasını indirin.", "{1} bağlantının {0} tanesi boş", "Canlı bilgi yok"),
+        "ar" to listOf("خوادم الخرائط مشغولة. نزّل خريطة {0} للبحث دون اتصال.", "{0} من {1} متاحة", "لا توجد بيانات مباشرة"),
+        "he" to listOf("שרתי המפות עמוסים. הורידו את המפה של {0} כדי לחפש ללא חיבור.", "{0} מתוך {1} פנויים", "אין מידע בזמן אמת"),
+        "ur" to listOf("نقشے کے سرور مصروف ہیں۔ آف لائن تلاش کے لیے {0} ڈاؤن لوڈ کریں۔", "{1} میں سے {0} خالی", "تازہ معلومات نہیں"),
+        "sv" to listOf("Kartservrarna är belastade. Ladda ner {0} för att söka offline.", "{0} av {1} lediga", "Inga realtidsdata"),
+        "kn" to listOf("ನಕ್ಷೆ ಸರ್ವರ್‌ಗಳು ಕಾರ್ಯನಿರತವಾಗಿವೆ. ಆಫ್‌ಲೈನ್ ಹುಡುಕಾಟಕ್ಕಾಗಿ {0} ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ.", "{1}ರಲ್ಲಿ {0} ಖಾಲಿ", "ನೇರ ಮಾಹಿತಿ ಇಲ್ಲ"),
+        "mr" to listOf("नकाशा सर्व्हर व्यस्त आहेत. ऑफलाइन शोधासाठी {0} डाउनलोड करा.", "{1} पैकी {0} रिकामे", "थेट माहिती नाही"),
+        "nb" to listOf("Kartserverne er opptatt. Last ned {0} for å søke uten nett.", "{0} av {1} ledige", "Ingen sanntidsdata"),
+        "ru" to listOf("Серверы карт заняты. Скачайте {0} для поиска без интернета.", "Свободно {0} из {1}", "Нет актуальных данных"),
+        "uk" to listOf("Сервери карт зайняті. Завантажте {0} для пошуку без мережі.", "Вільно {0} з {1}", "Немає даних у реальному часі"),
+        "vi" to listOf("Máy chủ bản đồ đang bận. Tải {0} để tìm kiếm ngoại tuyến.", "Còn trống {0}/{1}", "Không có dữ liệu trực tiếp"),
+        "ml" to listOf("മാപ്പ് സെർവറുകൾ തിരക്കിലാണ്. ഓഫ്‌ലൈനായി തിരയാൻ {0} ഡൗൺലോഡ് ചെയ്യുക.", "{1}-ൽ {0} എണ്ണം ഒഴിവ്", "തത്സമയ വിവരം ഇല്ല"),
+        "ta" to listOf("வரைபடச் சேவையகங்கள் பிஸியாக உள்ளன. இணையமின்றித் தேட {0} பகுதியைப் பதிவிறக்கவும்.", "{1} இல் {0} காலி", "நேரடித் தகவல் இல்லை"),
+        "te" to listOf("మ్యాప్ సర్వర్లు బిజీగా ఉన్నాయి. ఆఫ్‌లైన్‌లో వెతకడానికి {0} డౌన్‌లోడ్ చేయండి.", "{1}లో {0} ఖాళీ", "ప్రత్యక్ష సమాచారం లేదు"),
+        "ko" to listOf("지도 서버가 혼잡합니다. 오프라인 검색을 위해 {0} 지도를 다운로드하세요.", "{1}개 중 {0}개 사용 가능", "실시간 정보 없음"),
+        "ca" to listOf("Els servidors de mapes estan ocupats. Baixa {0} per cercar sense connexió.", "{0} de {1} lliures", "Sense dades en directe"),
+        "sq" to listOf("Serverët e hartave janë të zënë. Shkarko {0} për të kërkuar pa internet.", "{0} nga {1} të lira", "Nuk ka të dhëna në kohë reale"),
+        "mk" to listOf("Серверите за мапи се зафатени. Преземете ја мапата за {0} за пребарување офлајн.", "{0} од {1} слободни", "Нема податоци во живо"),
+    )
+
+    fun rows(code: String): List<Pair<String, String>> = keys.zip(translations[code].orEmpty())
+}

@@ -393,6 +393,9 @@ fun App(prefs: Prefs, engine: NavEngine, map: MapBinding) { SafeArea(prefs) { Te
             // a destination shared from another app brings the map back
             val tick = engine.externalTick
             LaunchedEffect(tick) { if (tick > 0) settings = false }
+            // the engine asking for Settings ("the free map servers are busy: download the pack"): open it on the phone
+            val wantSettings = SettingsRequest.section
+            LaunchedEffect(wantSettings) { if (wantSettings != null) settings = true }
             // Back closes the settings; on the map it sends the app to the background instead of closing it,
             // so a route in progress keeps going (and the map is ready straight away when you come back).
             BackHandler(enabled = settings) { settings = false }
@@ -500,8 +503,9 @@ fun App(prefs: Prefs, engine: NavEngine, map: MapBinding) { SafeArea(prefs) { Te
                             .padding(start = 22.dp, end = if (act != null) 8.dp else 22.dp, top = if (act != null) 7.dp else 11.dp, bottom = if (act != null) 7.dp else 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(lastMsg.value ?: "", color = navVw(c).text, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
-                        // a button on the message (Undo straight after a report)
+                        Text(lastMsg.value ?: "", modifier = if (act == null) Modifier else Modifier.weight(1f, fill = false),
+                            color = navVw(c).text, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
+                        // Leave room for the action even when the message wraps to several lines.
                         if (act != null) Box(
                             Modifier.padding(start = 14.dp).clip(RoundedCornerShape(50)).background(c.accent.copy(alpha = 0.16f))
                                 .clickable { act.second() }.padding(horizontal = 16.dp, vertical = 7.dp),

@@ -4,10 +4,23 @@ Everything that has changed in Horizon Nav, newest first. Each version lists wha
 
 ## Unreleased
 
+### New
+- Chargers that fit your car: pick your charger connectors in Settings > Fuel & charging (My charger connectors), and the charging list puts the chargers you can actually plug into first, keeping the ones whose connectors nobody mapped. The charging points for your country can be downloaded in Settings > Offline maps, so the list and the connectors work with no signal
+- Charge as late as possible: a new switch in Settings > Fuel & charging, on a long trip the suggested charging stop is the furthest one along the route that still leaves 15–25% of the battery when you get there, instead of the one with the shortest detour
+
 ### Improved
+- Offline maps: when the map servers are busy, tap Download to find your country pack in Settings.
+- Chargers along your route: open a charger to see how many connectors are free when TomTom has live data.
+- Charger list: a Latest order, next to Soonest and Nearest, in the list of chargers along the route and in the near-you list. It puts first the chargers you reach with 15–25% of the battery left, the furthest along the route ahead of the rest, so you can pick where to stop instead of charging earlier than you need to. On a long trip it looks further ahead than the other orders, as far as the battery would take you
 - New app icon on Google Play: a little map with a glowing arrow, in a light version and a dark one that's used when the phone is in dark mode (on launchers that switch icons with dark mode). The GitHub version keeps its own icon
 
 ### Fixed
+- Electric cars: the driving shortcuts show Charger instead of Fuel and open the chargers along your route.
+- Latest chargers: hides stops estimated below 15% on arrival. It counts the detour and uses the car’s battery level when available, or estimates from the charge you entered and distance driven.
+- Charging stops: Late looks farther ahead, and charger search tries online sources if the downloaded list has no confirmed match for your plugs. Charger details show downloaded connectors even without a signal.
+- Charger search: voice requests like “find chargers as late as possible” select Latest. If the charger pack is missing, the app explains where to download it.
+- Offline maps on Android Auto: when a search server is busy, Settings opens the offered map on the car screen. A download can only be started while parked.
+- Charger lists and suggested stops now use your connector selection even when the plug types come from TomTom.
 - Charging stop: the row stays put while you change the battery level, instead of appearing and disappearing and making the battery buttons jump
 
 ## 1.0.1202 — 7 Dec 2026

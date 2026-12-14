@@ -1549,11 +1549,14 @@ private fun CarHereCard(engine: NavEngine, h: NavEngine.HereCard) {
                 androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Rounded.Close, null, tint = c.sub, modifier = Modifier.size(22.dp))
             }
         }
-        val extra = if (carDrivingOnly) "" else if (h.fuelPrice.isNotBlank()) h.fuelPrice else d?.plugs?.takeIf { it.isNotEmpty() }?.joinToString(" · ").orEmpty()
+        // (a charger whose connectors nobody mapped says so in red, rather than leaving the line out)
+        val unknownPlugs = !carDrivingOnly && h.fuelPrice.isBlank() && d?.kind == "charging" && d.plugs.isEmpty()
+        val extra = if (carDrivingOnly) "" else if (h.fuelPrice.isNotBlank()) h.fuelPrice
+            else if (unknownPlugs) L.t("Unknown connector") else d?.plugs?.takeIf { it.isNotEmpty() }?.joinToString(" · ").orEmpty()
         if (extra.isNotBlank()) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.tile).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.material3.Icon(if (h.fuelPrice.isNotBlank()) androidx.compose.material.icons.Icons.Rounded.LocalGasStation else androidx.compose.material.icons.Icons.Rounded.EvStation, null,
                 tint = if (h.fuelPrice.isNotBlank()) Color(0xFFEA4335) else Color(0xFF34A853), modifier = Modifier.size(18.dp))
-            Text(extra, color = Good, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp))
+            Text(extra, color = if (unknownPlugs) Bad else Good, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp))
         }
         Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1.3f).height(48.dp).clip(RoundedCornerShape(24.dp)).background(c.accent).carTap("here-go") { engine.hereGo(false) }, contentAlignment = Alignment.Center) {

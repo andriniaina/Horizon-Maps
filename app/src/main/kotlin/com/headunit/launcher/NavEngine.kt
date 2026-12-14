@@ -19,6 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -191,6 +192,21 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
     private var nearbyPins = false
     var nearbyKind by mutableStateOf<String?>(null)
     var nearbyBusy by mutableStateOf(false)
+    var carOfflineSearchOffer by mutableStateOf<PackRegion?>(null)
+        private set
+    fun consumeCarOfflineSearchOffer(pack: PackRegion): Boolean {
+        if (carOfflineSearchOffer != pack) return false
+        carOfflineSearchOffer = null
+        return true
+    }
+    private var nearbySearch = 0L
+    var nearbyChargersAlongRoute by mutableStateOf(false)
+        private set
+    private data class LatestNearbySearch(val route: Route, val progress: Double, val candidates: List<Nearby>)
+    private var latestNearbySearch: LatestNearbySearch? = null
+    private data class LatestPlan(val route: Route, val progress: Double, val battery: Plugs.ChargerRange)
+    private var latestPlan by mutableStateOf<LatestPlan?>(null)
+    private var latestRefreshJob: Job? = null
 
     // trip computer (real GPS only)
     var tripDist by mutableDoubleStateOf(0.0)
@@ -271,6 +287,7 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
     /** When the last real GPS fix arrived (ms, wall clock; not a remembered position or the demo). */
     private var liveFixAt = 0L
     private var navStartDist = 0.0
+    private var chargerTripOriginDist: Double? = null
     var brakeFlash by mutableStateOf(false)
     /** True for a few seconds after the speed limit changes, so the sign can pulse. */
     var limitPulse by mutableStateOf(false)
@@ -298,7 +315,7 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
     var externalTick by mutableIntStateOf(0)
     /** The stops editor is open. */
     var stopsEditor by mutableStateOf(false)
-    /** How the fuel list is sorted: "near" or "cheap". */
+    /** How the list is sorted: "near"; "cheap" for fuel; "detour" on a route; "late" for chargers (15–25% on arrival). */
     var nearbySort by mutableStateOf("near")
     /** Name of the road you are on (route or map data), for the free-driving card. */
     var roadNow by mutableStateOf("")
@@ -2560,7 +2577,11 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
         startRoute(d, 0, true, startNow = true)
     }
 
-    fun resetTrip() { tripDist = 0.0; tripMax = 0.0; tripMoving = 0.0; tripStart = System.currentTimeMillis() }
+    fun resetTrip() {
+        if (navStartMs > 0) navStartDist -= tripDist
+        chargerTripOriginDist = chargerTripOriginDist?.minus(tripDist) // keep the energy estimate when the trip counter is reset
+        tripDist = 0.0; tripMax = 0.0; tripMoving = 0.0; tripStart = System.currentTimeMillis()
+    }
 
     // ---- search + routing ----
     /** True when the device has a network that claims internet access (it can still be too weak to use). */
@@ -2761,6 +2782,26 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
         if (picked.isNotBlank()) return PackRegions.byId(picked)
         installedPackId()?.let { return PackRegions.byId(it) }
         return PackRegions.suggestFor(detectedCountry) ?: PackRegions.byId("ew")
+    }
+
+    /** Check the area in use and the chosen download area; the user's country may have only a charger pack. */
+    private fun chargerPackRegions(chosen: PackRegion = chosenPack()): List<PackRegion> =
+        listOfNotNull(installedPackId()?.let(PackRegions::byId), chosen, PackRegions.suggestFor(detectedCountry)).distinctBy { it.id }
+
+    private fun savedChargers(lookup: (PackRegion) -> List<Nearby>): List<Nearby> =
+        chargerPackRegions().filter { OfflineChargers.installed(ctx, it) }.flatMap { pack ->
+                try { lookup(pack) } catch (_: java.io.IOException) { emptyList() }
+            }
+
+    private suspend fun missingChargerPack(): PackRegion? = withContext(Dispatchers.IO) {
+        val chosen = chosenPack()
+        chosen.takeUnless { chargerPackRegions(chosen).any { OfflineChargers.installed(ctx, it) } }
+    }
+
+    private fun showNoChargersFound(pack: PackRegion?, alongRoute: Boolean) {
+        if (pack != null && alongRoute)
+            toast(L.t("No chargers found ahead: download the chargers pack for this region in Settings › Offline maps"), 6000)
+        else toast(L.t(if (alongRoute) "Nothing found along the route ahead" else "Nothing found nearby"), 3000)
     }
 
     /** Switches to a downloaded area by hand (it switches back by itself if you're somewhere another area covers better). */
@@ -2994,19 +3035,27 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
                     val ahead: Double = -1.0, val off: Double = -1.0,
                     /** Petrol stations: the price of your fuel there (pence or cents a litre, in [unit]), or null when not known. */
                     val price: Double? = null, val unit: String = "p",
-                    val chargerExtra: String = "", val chargerId: String = "", val chargerFree: String = "")
+                    val chargerExtra: String = "", val chargerId: String = "", val chargerLive: ChargerLive? = null,
+                    /** Chargers: the connectors it has, as [Plugs] names (empty when nobody mapped them). */
+                    val plugs: List<String> = emptyList())
+    /** Null [counts] means TomTom didn't provide live data, distinct from zero free connectors. */
+    data class ChargerLive(val counts: Pair<Int, Int>?)
     /** The list on show: [name] as searched, [domain] for its logo, [radius] metres looked within. */
     data class ChainView(val name: String, val domain: String?, val spots: List<ChainSpot>, val radius: Int, val centre: LL,
                     /** Picking a stop to add along the route (the list is about the detour, and the only button is Add as a stop). */
-                    val forStop: Boolean = false)
+                    val forStop: Boolean = false, val chargers: Boolean = false, val chargerPackOffer: PackRegion? = null,
+                    val chargerRoute: Route? = null, val chargerProgress: Double = 0.0)
+    private var drawnChainSpots = emptyList<ChainSpot>()
     var chain by mutableStateOf<ChainView?>(null)
     var chainSel by mutableStateOf<ChainSpot?>(null)
-    /** "quick", "near" or "route" (On my route, only while driving somewhere). */
+    /** "quick", "near", "route" (On my route, only while driving somewhere) or "late" (chargers, 15–25% on arrival). */
     var chainSort by mutableStateOf("quick")
     var chainBusy by mutableStateOf(false)
     /** The map was moved away from where the branches were looked for: "Search this area" shows. */
     var chainMoved by mutableStateOf(false)
-    private var chainJob: kotlinx.coroutines.Job? = null
+    private var chainJob: Job? = null
+    private var chainLiveJob: Job? = null
+    private val chainLiveIo = Dispatchers.IO.limitedParallelism(1)
     /** What was searched, for "Search this area". */
     var chainQuery = ""
     private val CHAIN_RADIUS = 16_000
@@ -3030,6 +3079,7 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
         val centre = (if (aroundMap) map.center() else here ?: map.center()) ?: return
         chainQuery = q
         chainJob?.cancel()
+        chainLiveJob?.cancel()
         chainBusy = true
         chainJob = scope.launch {
             val found = withContext(Dispatchers.IO) {
@@ -3079,8 +3129,9 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
         val evDetourMin = if (chargers) prefs.i(PreferenceKeys.EV_DETOUR_MIN, 0) else 0
         chainQuery = q
         chainJob?.cancel()
+        chainLiveJob?.cancel()
         chainBusy = true
-        val prog = curProgress
+        val prog = if (chargers) chargerProgress(r) ?: return else curProgress
         chainJob = scope.launch {
             // the rest of the route, thinned to at most ~150 points
             val ahead = ArrayList<LL>()
@@ -3140,6 +3191,17 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
                     }
                     try { findPlaces(q).forEach { all += it to -1 } } catch (e: Exception) { }
                 }
+                if (chargers) {
+                    val saved = savedChargers { OfflineChargers.nearRoute(ctx, r, prog, (r.len - prog).coerceAtLeast(0.0), 0.0, it, ::detour) }
+                    val online = all.distinctBy { chargerKey(it.first) }
+                    val seconds = online.associate { (p, t) -> chargerKey(p) to t }
+                    return@withContext OfflineChargers.mergeWithOnline(online.map { (p, _) ->
+                        chargerData[chargerKey(p)] ?: Nearby(p, 0.0, "")
+                    }, saved).distinctBy { chargerKey(it.place) }.map { n ->
+                        chargerData[chargerKey(n.place)] = n
+                        n.place to (seconds[chargerKey(n.place)] ?: n.detourMin.takeIf { it >= 0 }?.times(60) ?: -1)
+                    }
+                }
                 val out = ArrayList<Pair<Place, Int>>()
                 for ((p, t) in all) if (out.none { Geo.dist(it.first.pos, p.pos) < 80 }) out += p to t
                 val own = if (category) emptyList() else out.filter { chainHit(it.first, q) }
@@ -3147,62 +3209,67 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
             }
             val from = fix?.pos ?: ahead.first()
             val fuelList = category && q == "petrol station"
-            val spots0 = found.mapNotNull { (p, t) ->
-                // where it is against the route: the nearest point of the route still ahead
-                var best = Double.MAX_VALUE; var at = -1
-                var j = i0
-                val st = maxOf(1, (r.pts.size - i0) / 600)
-                while (j < r.pts.size) { val d = Geo.dist(r.pts[j], p.pos); if (d < best) { best = d; at = j }; j += st }
-                if (at < 0 || best > (if (chargers && evDetourMin > 0) evDetourMin * 60.0 * 13.0 / 2.6 else 6000.0)) return@mapNotNull null
-                val detour = if (t >= 0) t.toDouble() else best * 2.6 / 13.0
+            val spots0 = withContext(Dispatchers.Default) { found.mapNotNull { (p, t) ->
+                ensureActive()
+                val (offset, off) = if (chargers) {
+                    // A route vertex can be far from the actual turnoff on a long segment.
+                    val maxOff = if (evDetourMin > 0) evDetourMin * 60.0 * 13.0 / 2.6 else 6000.0
+                    RouteExtras.project(r, p.pos, maxOff, prog) ?: return@mapNotNull null
+                } else {
+                    var best = Double.MAX_VALUE; var at = -1
+                    var j = i0
+                    val st = maxOf(1, (r.pts.size - i0) / 600)
+                    while (j < r.pts.size) { val d = Geo.dist(r.pts[j], p.pos); if (d < best) { best = d; at = j }; j += st }
+                    if (at < 0 || best > 6000.0) return@mapNotNull null
+                    r.cum[at] to best
+                }
+                val detour = if (t >= 0) t.toDouble() else off * 2.6 / 13.0
                 val charger = if (chargers) chargerData[chargerKey(p)] else null
-                ChainSpot(p, Geo.dist(from, p.pos), -1.0, -1.0, detour, ahead = (r.cum[at] - prog).coerceAtLeast(0.0), off = best,
-                    chargerExtra = charger?.extra.orEmpty(), chargerId = charger?.chargeId.orEmpty())
-            }
-            // chargers: only the providers and speeds chosen in Settings, and none further off than the Charger detour (#343)
-            val evKw = prefs.i(PreferenceKeys.EV_MIN_KW, 0); val evNames = chargerNames()
-            val spots1 = if (chargers) spots0.filter { s -> chargerPlaceOk(s.place, evKw, evNames, s.chargerExtra) && (evDetourMin <= 0 || s.detour < 0 || s.detour <= evDetourMin * 60.0) } else spots0
+                ChainSpot(p, Geo.dist(from, p.pos), -1.0, -1.0, detour, ahead = (offset - prog).coerceAtLeast(0.0), off = off,
+                    chargerExtra = charger?.extra.orEmpty(), chargerId = charger?.chargeId.orEmpty(), plugs = charger?.plugs.orEmpty())
+            } }
+            // chargers: only the providers and speeds chosen in Settings, none further off than the Charger detour (#343), and only
+            // the connectors the car has (a charger nobody mapped is still kept: see Plugs.matchQuality)
+            val evKw = prefs.i(PreferenceKeys.EV_MIN_KW, 0); val evNames = chargerNames(); val picked = Plugs.picked(prefs)
+            val spots1 = if (chargers) spots0.filter { s ->
+                Plugs.matchQuality(s.plugs, picked) > 0 && chargerPlaceOk(s.place, evKw, evNames, s.chargerExtra) &&
+                    (evDetourMin <= 0 || s.detour < 0 || s.detour <= evDetourMin * 60.0)
+            } else spots0
             // petrol stations: each one's price for your fuel, from the price service the app already uses (and any priced station
             // the search missed); everything else as it was
             val spots = if (fuelList) {
                 val priced = try { withContext(Dispatchers.Default) { priceFuelSpots(r, prog, from, spots0) } } catch (e: Exception) { spots0 }
                 priced.sortedBy { it.detour }.take(40)
-            } else spots1.sortedBy { it.detour }.take(25)
-            if (spots.isEmpty()) { chainBusy = false; toast(L.t("Nothing found along the route ahead"), 3000); return@launch }
+            // (chargers keep a longer tail than the other kinds of place: "Latest" ranks them by the battery left on arrival, and
+            // the ones that land in 15–25% are usually well down a list cut to the 25 smallest detours)
+            } else {
+                val plan = if (chargers) latestPlanFor(r) else null
+                withContext(Dispatchers.Default) {
+                    val byDetour = spots1.sortedWith(compareByDescending<ChainSpot> { Plugs.matchQuality(it.plugs, picked) }.thenBy { it.detour }).take(40)
+                    if (plan == null || spots1.size <= byDetour.size) byDetour else {
+                        // A detour-only cap can discard every reachable charger before Latest gets to rank them.
+                        val latest = Plugs.latestChargers(spots1, picked, { s ->
+                            plan.battery.arrival(prog + s.ahead - plan.progress, s.off, s.detour)
+                        }, ChainSpot::plugs)
+                        (byDetour + latest.take(40).map { it.stop } + spots1.sortedBy { it.ahead }.take(40)).distinctBy { it.place.pos }
+                    }
+                }
+            }
+            val chargerPackOffer = if (chargers) missingChargerPack() else null
+            if (spots.isEmpty()) { chainBusy = false; showNoChargersFound(chargerPackOffer, alongRoute = true); return@launch }
             withContext(Dispatchers.IO) { spots.mapNotNull { Logos.domainFor(it.place) }.distinct().take(6).forEach { Logos.load(ctx, it) } }
             val domain = spots.asSequence().mapNotNull { Logos.domainFor(it.place) }.firstOrNull()
             val n = spots.first().place.name
             val view = ChainView(title ?: if (Logos.norm(n).startsWith(Logos.norm(q)) && n.length <= q.length + 14) n else q.replaceFirstChar { it.uppercase() },
-                domain, spots, 0, from, forStop = true)
+                domain, spots, 0, from, forStop = true, chargers = chargers, chargerPackOffer = chargerPackOffer,
+                chargerRoute = r.takeIf { chargers }, chargerProgress = prog)
             chain = view
             chainSort = "route"
-            chainSel = chainSorted().firstOrNull()
+            chainSel = if (view.chargers) null else chainSorted().firstOrNull()
             chainMoved = false
             chainBusy = false
             following = false
             drawChain()
-            if (chargers && hasKey && online()) {
-                val ids = spots.map { it.chargerId }.filter { it.isNotBlank() }.distinct().take(MAX_LIVE_CHARGERS)
-                if (ids.isNotEmpty()) scope.launch {
-                    val live = withContext(Dispatchers.IO) {
-                        val out = LinkedHashMap<String, Pair<Int, Int>?>()
-                        for (batch in ids.chunked(3)) {
-                            batch.map { id -> async { id to TomTomRest.chargingFree(apiKey, id) } }.forEach { deferred ->
-                                val (id, value) = deferred.await()
-                                out[id] = value
-                            }
-                        }
-                        out
-                    }
-                    if (chain !== view) return@launch
-                    val updated = view.spots.map { s ->
-                        if (s.chargerId.isBlank() || s.chargerId !in live) s else s.copy(chargerFree = live[s.chargerId]?.let { (free, total) -> "$free of $total free" } ?: "No live info")
-                    }
-                    chain = view.copy(spots = updated)
-                    chainSel = chainSel?.let { selected -> updated.firstOrNull { it.place.pos == selected.place.pos } } ?: updated.firstOrNull()
-                    drawChain(fit = false)
-                }
-            }
         }
     }
 
@@ -3278,35 +3345,89 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
     /** The branches in the order picked: Quickest, Nearest or On my route. */
     fun chainSorted(): List<ChainSpot> {
         val c = chain ?: return emptyList()
-        return when (chainSort) {
-            "route" -> c.spots.sortedBy { if (it.detour >= 0) it.detour else Double.MAX_VALUE }
-            "soon" -> c.spots.sortedBy { if (it.ahead >= 0) it.ahead else Double.MAX_VALUE }
+        val normal = if (c.chargers) c.spots.take(40) else c.spots
+        val ordered = when (chainSort) {
+            "route" -> normal.sortedBy { if (it.detour >= 0) it.detour else Double.MAX_VALUE }
+            "soon" -> normal.sortedBy { if (it.ahead >= 0) it.ahead else Double.MAX_VALUE }
+            "late" -> if (c.chargers) return Plugs.latestChargers(c.spots, Plugs.picked(prefs), { chainArrival(c, it, latestPlan) }, ChainSpot::plugs)
+                .take(40).map { it.stop } else normal
             // (no price last; the same price: the smaller detour first)
-            "cheap" -> c.spots.sortedWith(compareBy<ChainSpot>({ it.price ?: Double.MAX_VALUE }, { if (it.detour >= 0) it.detour else Double.MAX_VALUE }))
-            "quick" -> c.spots.sortedBy { if (it.secs >= 0) it.secs else it.dist / 9.0 }
-            else -> c.spots.sortedBy { it.dist }
+            "cheap" -> normal.sortedWith(compareBy<ChainSpot>({ it.price ?: Double.MAX_VALUE }, { if (it.detour >= 0) it.detour else Double.MAX_VALUE }))
+            "quick" -> normal.sortedBy { if (it.secs >= 0) it.secs else it.dist / 9.0 }
+            else -> normal.sortedBy { it.dist }
         }
+        if (!c.chargers) return ordered
+        val picked = Plugs.picked(prefs)
+        return if (picked.isEmpty()) ordered else ordered.sortedByDescending { Plugs.matchQuality(it.plugs, picked) }
     }
 
-    fun sortChainBy(s: String) { chainSort = s; chainSel = chainSorted().firstOrNull(); drawChain(fit = false) }
+    fun sortChainBy(s: String) {
+        chainLiveJob?.cancel()
+        chainSort = s
+        chainSel = if (chain?.chargers == true) null else chainSorted().firstOrNull()
+        if (s == "late" && chain?.chargers == true) watchLatestChargers()
+        drawChain(fit = false)
+    }
 
-    fun selectChain(s: ChainSpot) { chainSel = s; drawChain(fit = false) }
+    fun selectChain(s: ChainSpot) {
+        val view = chain ?: return
+        if (view.spots.none { it === s } || !canUseLatestChain(s)) return
+        if (chainSel !== s) {
+            chainLiveJob?.cancel()
+            chainSel = s
+            drawChain(fit = false)
+        }
+        if (view.chargers && !chainBusy && hasKey && online() && chainLiveJob?.isActive != true) askChainAvailability(view, s)
+    }
+
+    /** Look up just the selected station. Reuse its ID on the next tap, but always read fresh counts. */
+    private fun askChainAvailability(view: ChainView, s: ChainSpot) {
+        val key = apiKey
+        chainLiveJob = scope.launch {
+            val (id, counts) = withContext(chainLiveIo) {
+                val id = s.chargerId.ifBlank {
+                    val pos = s.place.pos
+                    val nearby = try { TomTomRest.poiNearby(key, "charging", pos, 100) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { emptyList() }
+                    val candidates = nearby.filter { it.chargeId.isNotBlank() }.distinctBy { it.chargeId }
+                    // Prefer the station with the same name; only fall back to proximity if there's no ambiguity.
+                    val hint = Logos.norm(s.place.name).take(12)
+                    val named = candidates.filter { hint.length >= 4 && Logos.norm(it.place.name).contains(hint) }
+                    (named.minByOrNull { Geo.dist(it.place.pos, pos) }
+                        ?: candidates.singleOrNull { Geo.dist(it.place.pos, pos) < 40.0 })?.chargeId.orEmpty()
+                }
+                ensureActive()
+                id to if (id.isBlank()) null else TomTomRest.chargingFree(key, id)
+            }
+            if (chain !== view || chainSel !== s || apiKey != key) return@launch
+            val updated = s.copy(chargerId = id, chargerLive = ChargerLive(counts))
+            chain = view.copy(spots = view.spots.map { if (it === s) updated else it })
+            chainSel = updated
+        }
+    }
 
     /** A pin on the map tapped: that branch. */
     fun chainTapped(i: Int) {
         // (the round buttons' places use the same pins: the pin's number is its place in the list)
         if (chain == null && nearbyPins) { map.chainLabel(i)?.toIntOrNull()?.let { nearbyTapped(it) }; return }
-        chain?.spots?.getOrNull(i)?.let { selectChain(it) }
+        if (chain != null) drawnChainSpots.getOrNull(i)?.let { selectChain(it) }
     }
 
     fun chainGo(s: ChainSpot) { closeChain(); startRoute(s.place) }
 
-    fun chainAddStop(s: ChainSpot) { closeChain(); stopsEditor = false; if (route != null && dest != null) addStop(s.place) else startRoute(s.place) }
+    fun chainAddStop(s: ChainSpot) {
+        if (!canUseLatestChain(s)) return
+        closeChain(); stopsEditor = false
+        if (route != null && dest != null) addStop(s.place) else startRoute(s.place)
+    }
 
     /** Closes "all locations"; [back] puts the map back to following you (the ✕), as it was before. */
     fun closeChain(back: Boolean = false) {
         chainJob?.cancel()
+        chainLiveJob?.cancel()
         chain = null; chainSel = null; chainBusy = false; chainMoved = false
+        drawnChainSpots = emptyList()
         try { map.clearChain() } catch (e: Exception) { }
         if (back) try { recenter() } catch (e: Exception) { }
     }
@@ -3314,9 +3435,9 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
     /** Puts the branches on the map (the selected one bigger, with a dotted line to it), and fits them all in. */
     fun drawChain(fit: Boolean = true) {
         val c = chain ?: return
-        val sorted = chainSorted()
-        val nearest = c.spots.minByOrNull { if (it.secs >= 0) it.secs else it.dist / 9.0 }
-        val pins = c.spots.map { s ->
+        drawnChainSpots = if (!c.chargers) c.spots else if (chainSort == "late") chainSorted() else c.spots.take(40)
+        val nearest = drawnChainSpots.minByOrNull { if (it.secs >= 0) it.secs else it.dist / 9.0 }
+        val pins = drawnChainSpots.map { s ->
             val label = if (c.forStop) L.t("+{0} min", Math.max(1, Math.round(s.detour / 60.0).toInt()))
                 else if (s.secs >= 0) L.t("{0} min", Math.max(1, Math.round(s.secs / 60.0).toInt())) else Geo.fmtDist(s.dist, imperial)
             MapBinding.ChainPin(s.place.pos, label + if (s === nearest && s === chainSel) L.t(" · nearest") else "", Logos.cached(Logos.domainFor(s.place)), s === chainSel)
@@ -3326,8 +3447,7 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
         val lineFrom = if (c.forStop && r != null) chainSel?.let { s -> r.pts.minByOrNull { Geo.dist(it, s.place.pos) } } else fix?.pos
         try { map.showChain(pins, lineFrom) } catch (e: Exception) { }
         val routePts = if (c.forStop && r != null) { val st = maxOf(1, r.pts.size / 60); r.pts.filterIndexed { i, _ -> i % st == 0 } + r.pts.last() } else emptyList()
-        if (fit) try { map.fitChain(c.spots.map { it.place.pos } + listOfNotNull(fix?.pos) + routePts, layoutMirrored) } catch (e: Exception) { }
-        if (sorted.isEmpty()) return
+        if (fit) try { map.fitChain(drawnChainSpots.map { it.place.pos } + listOfNotNull(fix?.pos) + routePts, layoutMirrored) } catch (e: Exception) { }
     }
 
     fun pickPlace(p: Place) {
@@ -3468,6 +3588,9 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
         val here = fix?.pos ?: map.center()
         val tracks = kind.startsWith("tracks")
         val folder = kind.substringAfter(':', "").takeIf { kind.contains(':') }
+        val search = ++nearbySearch
+        carOfflineSearchOffer = null
+        nearbyChargersAlongRoute = false; latestNearbySearch = null
         nearbyKind = kind; nearbyBusy = true; nearby = emptyList()
         scope.launch {
             val list = withContext(Dispatchers.IO) {
@@ -3496,7 +3619,7 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
                     }
                 } catch (e: Exception) { emptyList() }
             }
-            if (nearbyKind != kind) return@launch
+            if (search != nearbySearch || nearbyKind != kind) return@launch
             nearbyBusy = false
             if (list.isEmpty()) {
                 nearbyKind = null
@@ -3791,7 +3914,7 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
                 loadRouteWeather(rs[0])
                 fuelSuggestion = null
                 clearLiveAlts()
-                if (prefs.b(PreferenceKeys.SMARTFUEL, true)) suggestFuel(rs[0])
+                if (!driving() && !startNow) chargerTripOriginDist = null
                 clearNearby()
                 results = emptyList()
                 stopSim()
@@ -3811,6 +3934,7 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
                 drawRoutes()
                 following = false
                 previewing = true
+                if (prefs.b(PreferenceKeys.SMARTFUEL, true)) route?.let(::suggestFuel)
                 val allPts = rs.take(3).flatMap { r -> r.pts.filterIndexed { i, _ -> i % 8 == 0 } + r.pts.last() }
                 delay(350)
                 // a short fly-through along the new route first (not when stops change mid-drive)
@@ -3882,6 +4006,7 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
         dest?.let { d -> try { RouteSync.started(this, d, via) } catch (e: Exception) { } }
         said.clear(); lastIdx = 0; initialRouteSnapPending = true; zoomOffset = 0.0
         navStartMs = System.currentTimeMillis(); navStartDist = tripDist
+        if (chargerTripOriginDist == null) chargerTripOriginDist = tripDist
         try { startDriven() } catch (e: Exception) { }
         lastFasterCheck = System.currentTimeMillis(); faster = null; lastTrafficAt = 0L
         dest?.let { d -> prefs.put(PreferenceKeys.RESUME, org.json.JSONObject().put("n", d.name).put("s", d.sub).put("la", d.pos.lat).put("lo", d.pos.lon).put("t", System.currentTimeMillis()).toString()) }
@@ -4162,6 +4287,7 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
     }
 
     fun endRoute() {
+        chargerTripOriginDist = null
         voiceHold = false
         resetTripMode()
         // (what ended a trip under way, for the problem report: a route that ends by itself, as on carlb051's Home button, #226)
@@ -4762,6 +4888,9 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
     fun clearNearby(back: Boolean = false) {
         val refollow = back && nearbyFitted && nearbyWasFollowing && route == null
         nearbyFitWanted = false; nearbyFitted = false; nearbySel = -1
+        nearbySearch++
+        carOfflineSearchOffer = null
+        nearbyChargersAlongRoute = false; latestNearbySearch = null
         nearby = emptyList(); nearbyKind = null; nearbyBusy = false; stopMode = false
         if (refollow) try { recenter() } catch (e: Exception) { }
     }
@@ -4813,8 +4942,9 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
     fun nearbyTapped(no: Int) {
         val i = (0 until nearby.size).firstOrNull { nearbyPinNo(it) == no } ?: return
         if (nearbySel != i) { selectNearby(i); return }
-        val p = nearby[i].place
-        if (stopMode || route != null) addStop(p) else startRoute(p)
+        val n = nearby[i]
+        if (!canUseLatestNearby(n)) return
+        if (stopMode || route != null) addStop(n.place) else startRoute(n.place)
     }
 
     private fun distToRoute(r: Route, p: LL): Double {
@@ -4841,24 +4971,55 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
         val origin = fix?.pos ?: centre
         val rt = route
         val alongRoute = rt != null && !nearDest && kind != "parking"
-        val progress = if (rt != null && !previewing) curProgress else 0.0
+        val progress = if (rt != null && !previewing) (if (kind == "charging") chargerProgress(rt) else curProgress) ?: 0.0 else 0.0
         // chargers: how far off the route to look (Settings › Your electric car › Charger detour, #343): minutes of detour, 0 = as before
         val evDetour = if (kind == "charging" && alongRoute) prefs.i(PreferenceKeys.EV_DETOUR_MIN, 0) else 0
         val evOffM = if (evDetour > 0) (evDetour - 1) * 330.0 else 0.0
+        // chargers with "Latest" picked: the ones that leave 15–25% on arrival are further ahead than the 60 km a soonest search
+        // looks at, so that search reaches where the battery would be down to 0%
+        val late = kind == "charging" && alongRoute && (if (pickBest) lateCharge() else nearbySort == "late")
+        val searchPlan = if (late && rt != null) latestPlanFor(rt) else null
+        val reach = if (late) minOf(200_000.0, searchPlan?.battery?.metresToReserve() ?: 0.0) else 60_000.0
         // (services are miles apart: a 6 km circle found none, or only an apartment block, #446)
         val radius = if (nearDest) 900 else if (kind == "parking") 2000 else if (kind == "toilets" || kind == "coffee") 3000 else if (kind == "services") 30_000 else 6000
         val fuelType = prefs.s(PreferenceKeys.FUEL_TYPE, "E10")
         // (Fuel Finder has no E85 prices, and its station list would show every station rather than ones selling it)
         val fuelLive = kind == "fuel" && FuelFinder.configured(prefs) && fuelType != "E85" && fuelType != "LPG"
-        nearbyKind = kind; nearbyBusy = true; nearbySel = -1; nearbyFitWanted = false; nearby = emptyList()
+        // Latest: switching back into it re-runs the search, but the chargers already found are kept on screen until the new
+        // results land, so flicking between Latest and Nearest doesn't blank the list while the re-search is in flight
+        val keepLatest = late && !pickBest && latestNearbySearch != null
+        nearbyKind = kind; nearbyBusy = true; nearbySel = if (keepLatest) nearbySel else -1
+        nearbyFitWanted = false; if (!keepLatest) nearby = emptyList()
         // (the map zooms out to the places once they're found: not while picking the best stop on its own)
         nearbyFitWanted = !pickBest && !isCar
+        val search = ++nearbySearch
+        carOfflineSearchOffer = null
+        if (!keepLatest) latestNearbySearch = null
+        nearbyChargersAlongRoute = kind == "charging" && alongRoute
+        if (kind == "charging" && !alongRoute && nearbySort == "late") nearbySort = "near"
+        if (late && !pickBest) watchLatestChargers()
+        if (late && reach <= 0.0) {
+            nearbyBusy = false
+            if (pickBest) { toast(L.t("No chargers found with an estimated 15% left.")); clearNearby() }
+            return
+        }
         scope.launch {
             try {
                 // the search runs on its own, and the 30 s limit just stops waiting for it: a blocked network read used to hold the
                 // limit up too (the timeout can't end a read that's waiting on a server), so a busy server left it spinning for minutes
                 val mwOnly = kind == "services" && servicesMotorwayOnly
                 val work = searchScope.async {
+                    val saved = if (kind == "charging") savedChargers { pack ->
+                        if (alongRoute && rt != null) OfflineChargers.nearRoute(ctx, rt, progress, reach, 100.0, pack, ::detour)
+                        else OfflineChargers.near(ctx, centre, radius, pack).map { it.copy(dist = Geo.dist(origin, it.place.pos)) }
+                    } else emptyList()
+                    if (kind == "charging" && !online()) return@async saved
+                    val pickedPlugs = if (kind == "charging") Plugs.picked(prefs) else emptySet()
+                    fun confirmedChargers(list: List<Nearby>): Boolean {
+                        val eligible = filterChargers(list).filter { !late || searchPlan?.battery?.arrival(it.dist, it.chargerOffM, it.detourMin * 60.0) != null }
+                        return Plugs.resultQuality(eligible, pickedPlugs) == 2
+                    }
+                    var chargerCandidates = saved
                     // motorway services only, along the route: the ones already found for it (the services card's), at once
                     if (mwOnly && alongRoute && rt != null) {
                         val pl = placed?.takeIf { it.route === rt }
@@ -4950,48 +5111,81 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
                     if (hasOnline && online()) {
                         val tt = try {
                             if (alongRoute && rt != null && provider == "tomtom") {
-                                val line = RouteExtras.line(rt, progress, progress + 80_000.0, 600.0, 140)
+                                val line = RouteExtras.line(rt, progress, progress + if (late) reach else maxOf(80_000.0, reach), 600.0, 140)
                                 TomTomRest.poiAlong(apiKey, kind, line, if (evDetour > 0) evDetour * 60 else 900).mapNotNull { (n, secs) ->
-                                    val pr = RouteExtras.project(rt, n.place.pos, 3000.0, progress) ?: return@mapNotNull null
+                                    val pr = RouteExtras.project(rt, n.place.pos, 3000.0, progress, if (late) progress + reach else Double.MAX_VALUE) ?: return@mapNotNull null
                                     if (pr.first < progress - 100) null
-                                    else n.copy(dist = pr.first - progress, detourMin = if (secs >= 0) Math.round(secs / 60.0).toInt() else detour(pr.second), ahead = true)
+                                    else n.copy(dist = pr.first - progress, detourMin = if (secs < 0) detour(pr.second)
+                                        else if (late) kotlin.math.ceil(secs / 60.0).toInt() else Math.round(secs / 60.0).toInt(),
+                                        ahead = true, chargerOffM = pr.second)
                                 }
                             } else if (alongRoute && rt != null) null   // (along the route: Mapbox can't search along a line, so OpenStreetMap does it below)
                             else netPoiNearby(kind, centre, radius).map { it.copy(dist = Geo.dist(origin, it.place.pos)) }
-                        } catch (e: Exception) { null }
-                        if (!tt.isNullOrEmpty()) return@async tt
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { null }
+                        if (!tt.isNullOrEmpty()) {
+                            if (kind != "charging") return@async tt
+                            chargerCandidates = OfflineChargers.mergeWithOnline(tt, saved)
+                        }
                     }
-                    if (alongRoute && rt != null) {
-                        val line = RouteExtras.line(rt, progress, progress + 60_000.0, 1500.0, 45)
+                    // A nonempty pack isn't necessarily useful: when none of its stations fit, try OpenStreetMap's socket data.
+                    if (kind == "charging" && confirmedChargers(chargerCandidates)) return@async chargerCandidates
+                    val fallback = try { if (alongRoute && rt != null) {
+                        val line = RouteExtras.line(rt, progress, progress + reach, 1500.0, 45)
                         // Mapbox first (a few points along the next 40 km, asked all at once: a second or two); the free OpenStreetMap
                         // servers only when it finds nothing or there's no Mapbox key (they're often busy and can take a long time)
-                        val fromMapbox = if (mbToken.isNotBlank() && online()) (try { mapboxAlong(kind, line, evOffM) } catch (e: Exception) { emptyList() }) else emptyList()
+                        val fromMapbox = if (mbToken.isNotBlank() && online() && !late && pickedPlugs.isEmpty()) (try { mapboxAlong(kind, line, evOffM) } catch (e: Exception) { emptyList() }) else emptyList()
                         val raw = fromMapbox.ifEmpty { Overpass.nearbyAlong(kind, line, if (evOffM > 900.0) evOffM.toInt() else if (kind == "services") 400 else 900) }
                         raw.mapNotNull { n ->
-                            val pr = RouteExtras.project(rt, n.place.pos, maxOf(1200.0, evOffM), progress) ?: return@mapNotNull null
-                            if (pr.first < progress - 100) null else n.copy(dist = pr.first - progress, detourMin = detour(pr.second), ahead = true)
+                            val pr = RouteExtras.project(rt, n.place.pos, maxOf(1200.0, evOffM), progress, if (late) progress + reach else Double.MAX_VALUE) ?: return@mapNotNull null
+                            if (pr.first < progress - 100) null else n.copy(dist = pr.first - progress, detourMin = detour(pr.second), ahead = true, chargerOffM = pr.second)
                         }
-                    } else Overpass.nearby(kind, centre, radius).map { it.copy(dist = Geo.dist(origin, it.place.pos)) }
+                    } else Overpass.nearby(kind, centre, radius).map { it.copy(dist = Geo.dist(origin, it.place.pos)) } }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) {
+                        if (kind != "charging" || filterChargers(chargerCandidates).isEmpty()) throw e
+                        emptyList()
+                    }
+                    if (kind == "charging") OfflineChargers.mergeWithOnline(fallback, chargerCandidates) else fallback
                 }
                 val found = kotlinx.coroutines.withTimeoutOrNull(30_000L) { work.await() }
-                val list = if (kind == "charging") found?.let { filterChargers(it) }
-                    else if (mwOnly) found?.filter { !notServices.containsMatchIn(it.place.name) && !notServices.containsMatchIn(it.extra) }
-                    else found
+                if (search != nearbySearch) { work.cancel(); return@launch }
+                val list = if (mwOnly) found?.filter { !notServices.containsMatchIn(it.place.name) && !notServices.containsMatchIn(it.extra) } else found
                 if (list == null) { work.cancel(); toast(L.t("Search took too long. Check the signal and try again."), 4000); clearNearby(); return@launch }
                 if (pickBest) {
                     val ahead = list.filter { it.ahead || route == null }
-                    val best = if (ahead.any { it.price != null }) ahead.filter { it.price != null && it.detourMin in 0..10 }.minByOrNull { (it.price ?: 999.0) + it.detourMin }
-                        else ahead.filter { it.detourMin >= 0 }.minByOrNull { it.detourMin * 1000.0 + it.dist / 100.0 } ?: ahead.minByOrNull { it.dist }
+                    val best = if (kind == "charging") {
+                        val nowPlan = if (rt != null && route === rt) latestPlanFor(rt) else null
+                        val usable = filterChargers(ahead).asSequence().map { n -> n.copy(dist = n.dist - ((nowPlan?.progress ?: progress) - progress)) }
+                        val picked = Plugs.picked(prefs)
+                        if (lateCharge()) {
+                            val range = nowPlan?.battery
+                            if (range == null) null else Plugs.latestStop(usable, picked, range.pct, range.kwhPerKm, range.capacityKwh)
+                        } else Plugs.bestStop(usable, picked)
+                    } else if (ahead.any { it.price != null }) ahead.filter { it.price != null && it.detourMin in 0..10 }.minByOrNull { (it.price ?: 999.0) + it.detourMin }
+                    else ahead.filter { it.detourMin >= 0 }.minByOrNull { it.detourMin * 1000.0 + it.dist / 100.0 } ?: ahead.minByOrNull { it.dist }
                     nearbyBusy = false
-                    if (best == null) { toast(L.t("Nothing found along the route ahead"), 3000); clearNearby() }
-                    else { clearNearby(); addStop(best.place) }
+                    if (best == null) {
+                        val pack = if (kind == "charging") missingChargerPack() else null
+                        if (search == nearbySearch) {
+                            if (late) toast(L.t("No chargers found with an estimated 15% left.")) else showNoChargersFound(pack, alongRoute = true)
+                            clearNearby()
+                        }
+                    } else { clearNearby(); addStop(best.place) }
                     return@launch
                 }
-                nearby = sortNearby(list).take(15)
+                if (late && rt != null) {
+                    latestNearbySearch = LatestNearbySearch(rt, progress, list)
+                    updateLatestChargers()
+                } else nearby = sortedNearby(kind, list).take(15)
                 if (kind == "charging") fillChargerAvailability()
-                if (nearby.isEmpty()) toast(L.t(if (alongRoute) "Nothing found along the route ahead" else "Nothing found nearby"), 3000)
-            } catch (e: Exception) { toast(searchFailText(e), 4500) }
-            finally { nearbyBusy = false }
+                if (nearby.isEmpty() && !late) {
+                    val pack = if (kind == "charging" && alongRoute) missingChargerPack() else null
+                    if (search == nearbySearch) showNoChargersFound(pack, alongRoute)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { if (search == nearbySearch) showSearchFailure(e, search) }
+            finally { if (search == nearbySearch) nearbyBusy = false }
         }
     }
 
@@ -5153,19 +5347,33 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
         if (go) { via = phoneStops; startRoute(p, keepVia = true, preferVia = phoneVia) }
     }
 
-    /** A search failure in plain words (it used to show the servers' own errors, like "HTTP 429" or "HTTP 502"). */
-    private fun searchFailText(e: Exception): String {
+    /** Offer the offline map after a busy search, but only when the chosen pack isn't installed. */
+    private suspend fun showSearchFailure(e: Exception, search: Long) {
         NetHealth.note(e)
-        val m = (e.message ?: "").lowercase()
-        return when {
-            m.contains("no signal") || m.contains("unable to resolve") || m.contains("failed to connect") -> "No signal, so the search couldn't run. Try again in a moment." + NetHealth.clockHint()
-            m.contains("certificate") || m.contains("ssl") || m.contains("handshake") || m.contains("chain validation") ->
-                "Couldn't make a secure connection. Check the head unit's date and time are right, then try again."
-            m.contains("429") || m.contains("502") || m.contains("503") || m.contains("504") || m.contains("busy") || m.contains("timeout") || m.contains("timed out") ->
-                "The free map servers are busy right now. Try again in a minute." + (if (!hasMapbox) " Add a Mapbox key in Settings > Keys & accounts for more reliable searches." else "")
-            m.contains("mapbox") -> e.message ?: "Search failed"
-            else -> "Search failed. Try again in a moment."
+        val failure = MapSearchFailure.from(e.message)
+        if (failure == MapSearchFailure.BUSY) {
+            val pack = chosenPack()
+            val missing = withContext(Dispatchers.IO) { runCatching { pack.id !in installedPacks() }.getOrDefault(false) }
+            if (search != nearbySearch) return
+            if (missing) {
+                if (isCar) {
+                    carOfflineSearchOffer = pack
+                    return
+                }
+                toastAction(L.t("Map servers are busy. Download {0} for offline search.", pack.name), L.t("Download"), 7000) {
+                    com.headunit.launcher.ui.SettingsRequest.openOfflineMapDownload(pack.name)
+                }
+                return
+            }
         }
+        val text = when (failure) {
+            MapSearchFailure.NO_SIGNAL -> "No signal, so the search couldn't run. Try again in a moment." + NetHealth.clockHint()
+            MapSearchFailure.SECURE_CONNECTION -> "Couldn't make a secure connection. Check the head unit's date and time are right, then try again."
+            MapSearchFailure.BUSY -> "The free map servers are busy right now. Try again in a minute." +
+                (if (!hasMapbox) " Add a Mapbox key in Settings > Keys & accounts for more reliable searches." else "")
+            MapSearchFailure.OTHER -> e.message?.takeIf { it.contains("mapbox", ignoreCase = true) } ?: "Search failed. Try again in a moment."
+        }
+        toast(text, 4500)
     }
 
     private fun priceExtra(p: FuelFinder.Price?, motorway: Boolean): String =
@@ -5201,15 +5409,25 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
         val minKw = prefs.i(PreferenceKeys.EV_MIN_KW, 0)
         val names = prefs.s(PreferenceKeys.EV_PROVIDERS, "").split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
         val maxDetour = prefs.i(PreferenceKeys.EV_DETOUR_MIN, 0)
-        if (minKw <= 0 && names.isEmpty() && maxDetour <= 0) return l
-        return l.filter { n ->
+        // (the connectors picked in Settings: the ones that fit come first, ones nobody mapped are kept, the rest are dropped)
+        val picked = Plugs.picked(prefs)
+        val connectors = { n: Nearby -> picked.isEmpty() || Plugs.matchQuality(n.plugs, picked) > 0 }
+        if (minKw <= 0 && names.isEmpty() && maxDetour <= 0 && picked.isEmpty()) return l
+        val kept = l.filter { n ->
             val kw = kwRe.find(n.extra)?.groupValues?.get(1)?.toDoubleOrNull()
             val fastEnough = minKw <= 0 || kw == null || kw >= minKw
             val text = (n.place.name + " " + n.place.sub + " " + n.extra).lowercase()
             val closeEnough = maxDetour <= 0 || !n.ahead || n.detourMin < 0 || n.detourMin <= maxDetour
-            fastEnough && closeEnough && (names.isEmpty() || names.any { it in text })
+            fastEnough && closeEnough && (names.isEmpty() || names.any { it in text }) && connectors(n)
         }
+        if (picked.isEmpty()) return kept
+        // (sorted, so each group keeps its order: the chargers that fit first, then the ones whose connectors nobody mapped)
+        val (sure, unknown) = kept.partition { Plugs.matchQuality(it.plugs, picked) == 2 }
+        return sure + unknown
     }
+
+    private fun sortedNearby(kind: String?, list: List<Nearby>): List<Nearby> =
+        sortNearby(list).let { if (kind == "charging") filterChargers(it) else it }
 
     private fun sortNearby(l: List<Nearby>): List<Nearby> = when {
         nearbySort == "cheap" && l.any { it.price != null } -> l.sortedWith(compareBy<Nearby> { it.price ?: 9999.0 }.thenBy { it.dist })
@@ -5218,6 +5436,81 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
         else -> l.sortedBy { it.dist }
     }
 
+    private fun chargerProgress(r: Route): Double? = when {
+        route !== r -> null
+        previewing -> 0.0
+        // (the route object can be rebuilt while driving, e.g. after switching the charger order: an identity mismatch must not
+        //  drop the battery plan, or Latest ends up with no reach and shows the empty list without searching at all)
+        else -> curProgress.coerceIn(0.0, r.len)
+    }
+
+    private fun latestPlanFor(r: Route): LatestPlan? {
+        val progress = chargerProgress(r) ?: return null
+        val driven = chargerTripOriginDist?.let { (tripDist - it).coerceAtLeast(0.0) } ?: 0.0
+        val travelled = max(driven, progress)
+        val cons = evKwhPerKm(); val capacity = evBatteryKwh()
+        val pct = Plugs.currentChargePct(CarData.soc, evStartPct(), travelled, cons, capacity)
+        return LatestPlan(r, progress, Plugs.ChargerRange(pct, cons, capacity))
+    }
+
+    private fun chainArrival(view: ChainView, s: ChainSpot, plan: LatestPlan?): Double? =
+        plan?.takeIf { it.route === view.chargerRoute }?.let { it.battery.arrival(view.chargerProgress + s.ahead - it.progress, s.off, s.detour) }
+
+    fun latestChainArrivalPct(s: ChainSpot): Int? = chain?.let { chainArrival(it, s, latestPlan)?.toInt() }
+
+    fun canUseLatestChain(s: ChainSpot): Boolean {
+        val view = chain ?: return false
+        if (!view.chargers || chainSort != "late") return true
+        return view.spots.any { it === s } && chainArrival(view, s, route?.let(::latestPlanFor)) != null
+    }
+
+    private fun nearbyArrival(search: LatestNearbySearch, n: Nearby, plan: LatestPlan?): Double? =
+        plan?.takeIf { it.route === search.route && n.ahead }?.let {
+            it.battery.arrival(search.progress + n.dist - it.progress, n.chargerOffM, n.detourMin * 60.0)
+        }
+
+    fun canUseLatestNearby(n: Nearby): Boolean {
+        if (nearbyKind != "charging" || nearbySort != "late") return true
+        val search = latestNearbySearch ?: return false
+        return nearbyArrival(search, n, route?.let(::latestPlanFor)) != null
+    }
+
+    private fun showingLatestChargers() = chain?.chargers == true && chainSort == "late" || nearbyChargersAlongRoute && nearbySort == "late"
+
+    private fun watchLatestChargers() {
+        if (!showingLatestChargers()) return
+        updateLatestChargers()
+        if (latestRefreshJob?.isActive == true) return
+        // The visible list can change while driving, but it doesn't need to follow every GPS update or map frame.
+        latestRefreshJob = scope.launch {
+            while (showingLatestChargers()) {
+                delay(1_000)
+                if (showingLatestChargers()) updateLatestChargers()
+            }
+        }
+    }
+
+    private fun updateLatestChargers() {
+        val plan = route?.let(::latestPlanFor)
+        latestPlan = plan
+        if (chain?.chargers == true && chainSort == "late") {
+            val visible = chainSorted()
+            if (chainSel != null && visible.none { it === chainSel }) { chainSel = null; chainLiveJob?.cancel() }
+            if (visible != drawnChainSpots) drawChain(fit = false)
+        }
+        val search = latestNearbySearch ?: return
+        if (!nearbyChargersAlongRoute || nearbySort != "late") return
+        val visible = Plugs.latestChargers(filterChargers(search.candidates), Plugs.picked(prefs), { nearbyArrival(search, it, plan) }, Nearby::plugs)
+            .take(15).map { it.stop.copy(estimatedArrivalPct = it.arrival.toInt()) }
+        if (visible != nearby) {
+            val selected = nearby.getOrNull(nearbySel)?.place
+            nearbySel = visible.indexOfFirst { it.place == selected }
+            nearby = visible
+        }
+    }
+
+    fun chooseChargerOrder(late: Boolean) = changeNearbySort(if (late) "late" else "near")
+
     /** The most chargers asked about live availability at once: each one is a TomTom request on the user's own key. */
     private val MAX_LIVE_CHARGERS = 15
 
@@ -5225,6 +5518,7 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
     private fun fillChargerAvailability() {
         val list = nearby
         if (!hasKey || !online() || list.none { it.chargeId.isNotBlank() }) return
+        val search = nearbySearch
         scope.launch {
             val ids = list.map { it.chargeId }.filter { it.isNotBlank() }.distinct().take(MAX_LIVE_CHARGERS)
             val got = withContext(Dispatchers.IO) {
@@ -5237,12 +5531,23 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
                 }
                 out
             }
-            if (nearbyKind != "charging" || nearby !== list) return@launch
-            nearby = list.map { n -> if (n.chargeId in got) n.copy(free = got[n.chargeId]?.let { (f, t) -> "$f of $t free" } ?: "No live info") else n }
+            if (nearbyKind != "charging" || search != nearbySearch) return@launch
+            fun withFree(n: Nearby) = if (n.chargeId in got) n.copy(free = got[n.chargeId]?.let { (f, t) -> "$f of $t free" } ?: "No live info") else n
+            val latest = latestNearbySearch
+            if (nearbySort == "late" && latest != null) {
+                latestNearbySearch = latest.copy(candidates = latest.candidates.map(::withFree))
+                updateLatestChargers()
+            } else nearby = nearby.map(::withFree)
         }
     }
 
-    fun changeNearbySort(mode: String) { nearbySort = mode; nearbySel = -1; nearby = sortNearby(nearby) }
+    fun changeNearbySort(mode: String) {
+        val old = nearbySort
+        if (old == mode || mode == "late" && !nearbyChargersAlongRoute) return
+        nearbySort = mode; nearbySel = -1
+        if (nearbyChargersAlongRoute && (old == "late" || mode == "late")) loadNearby("charging", false)
+        else nearby = sortedNearby(nearbyKind, nearby)
+    }
 
     /** The services list: motorway services only (rest and picnic areas left out), remembered for next time (d3stiny999, #437). */
     var servicesMotorwayOnly by mutableStateOf(prefs.b(PreferenceKeys.SERVICES_MW_ONLY, false))
@@ -6947,8 +7252,32 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
             val dropped = place.name == "Dropped pin" || place.name == L.t("Dropped pin") ||
                 (kind.isNotEmpty() && place.name in listOf(L.t("Fuel"), L.t("Charger"), L.t("Car park")))
             val infoJob = async(Dispatchers.IO) { try { if (token.isNotBlank() && online()) MapboxRest.whatsHere(token, p) else null } catch (e: Exception) { null } }
-            val limJob = async(Dispatchers.IO) { try { Overpass.speedLimit(p) } catch (e: Exception) { null } }
-            val detJob = async(Dispatchers.IO) { try { if (online()) PlaceInfo.lookup(p, if (dropped) "" else place.name) else null } catch (e: Exception) { null } }
+            val limJob = async(Dispatchers.IO) { try { if (online()) Overpass.speedLimit(p) else null } catch (e: Exception) { null } }
+            val knownNearby = nearby.takeIf { nearbyKind == "charging" }?.firstOrNull { it.place == place }
+            val knownAlong = chain?.takeIf { it.chargers }?.spots?.firstOrNull { it.place == place }
+            val knownPlugs = knownNearby?.plugs.orEmpty().ifEmpty { knownAlong?.plugs.orEmpty() }
+            val cachedJob = async(Dispatchers.IO) {
+                val charger = if (knownPlugs.isEmpty() && (kind.isEmpty() || kind == "charging")) {
+                    val saved = savedChargers { OfflineChargers.near(ctx, p, 70, it) }
+                    OfflineChargers.previewMatch(place, saved, dropped)
+                } else null
+                val plugs = knownPlugs.ifEmpty { charger?.plugs.orEmpty() }
+                if (knownNearby != null || knownAlong != null || charger != null || kind == "charging")
+                    PlaceDetails("charging", "", "", "", charger?.place?.sub.orEmpty(), plugs)
+                else null
+            }
+            val detJob = async(Dispatchers.IO) {
+                val cached = cachedJob.await()
+                val fetched = try { if (online()) PlaceInfo.lookup(p, if (dropped) "" else place.name) else null }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { null }
+                when {
+                    cached == null -> fetched
+                    fetched?.kind != "charging" -> cached
+                    else -> PlaceDetails("charging", fetched.hours, fetched.phone, fetched.website,
+                        fetched.address.ifBlank { cached.address }, fetched.plugs.ifEmpty { cached.plugs })
+                }
+            }
             val etaJob = async(Dispatchers.IO) { try { previewEta(p) } catch (e: Exception) { -1.0 } }
             val info = infoJob.await(); val lim = limJob.await()
             fun card(det: PlaceDetails?, eta: Double, price: String) = HereCard(
@@ -6958,8 +7287,9 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
                 land = info?.land.orEmpty(), landClass = info?.landClass.orEmpty(), area = info?.place.orEmpty(), distM = dist,
                 details = det, etaSecs = eta, fuelPrice = price,
             )
+            val cached = cachedJob.await()
             if (here?.place !== place) return@launch
-            here = card(null, -1.0, "")
+            here = card(cached, -1.0, "")
             val det = detJob.await()
             if (here?.place !== place) return@launch
             // ([kind]: tapped on the app's own petrol station icon, so its price is looked for even when its details can't be found)
@@ -7570,6 +7900,7 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
     }
 
     private var curProgress = 0.0
+    private var chargerProgressRoute: Route? = null
     private var lastTrafficAt = 0L
     private var trafficBusy = false
 
@@ -7879,6 +8210,7 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
             }
             if (via.isEmpty()) checkParking(r, rem)
             curProgress = progress
+            chargerProgressRoute = r
             // time left = what the rest of the road takes with no traffic + the delays that are still ahead of you
             val ahead = if (r.delays.isEmpty()) r.delay * frac else r.delays.sumOf { d ->
                 val span = max(1.0, d.end - d.off)
@@ -8720,23 +9052,52 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
     /** The battery level now: the car's own (Android Auto) when it gives one, otherwise the one set on the route options. */
     fun evNowPct(): Int = CarData.soc ?: prefs.i(PreferenceKeys.EV_CHARGE_PCT, 80)
 
-    /** The battery level or the charge to arrive with changed on the route options: look again for a charging stop. */
-    fun refreshEvPlan() { val r = route ?: return; suggestFuel(r) }
+    /** The charge set in Settings > Fuel for a trip's departure, 1–100%. */
+    private fun evStartPct(): Double = prefs.i(PreferenceKeys.EV_CHARGE_PCT, 80).coerceIn(1, 100).toDouble()
+
+    private fun lateCharge(): Boolean = prefs.b(PreferenceKeys.EV_LATE_CHARGE, false)
+    private var fuelSuggestionJob: Job? = null
+
+    fun latestSuggestionArrivalPct(n: Nearby): Int? {
+        val plan = route?.let(::latestPlanFor) ?: return null
+        if (!lateCharge() || !isEv) return null
+        return plan.battery.arrival(n.dist - plan.progress, n.chargerOffM, n.detourMin * 60.0)?.toInt()
+    }
+
+    fun latestSuggestionDistance(n: Nearby): Double =
+        if (isEv && lateCharge()) (n.dist - (route?.let(::chargerProgress) ?: 0.0)).coerceAtLeast(0.0) else n.dist
+
+    fun canUseFuelSuggestion(n: Nearby): Boolean = !isEv || !lateCharge() || latestSuggestionArrivalPct(n) != null
+
+    /** Look again on a settings change. Keep the row steady except for a wrong plug or a stop that no longer meets the reserve. */
+    fun refreshEvPlan() {
+        fuelSuggestionJob?.cancel()
+        if (isEv && fuelSuggestion?.let { !canUseFuelSuggestion(it) || Plugs.matchQuality(it.plugs, Plugs.picked(prefs)) == 0 } == true)
+            fuelSuggestion = null
+        if (prefs.b(PreferenceKeys.SMARTFUEL, true)) route?.let(::suggestFuel)
+    }
 
     private fun suggestFuel(r: Route) {
+        fuelSuggestionJob?.cancel()
         val fuel = prefs.s(PreferenceKeys.FUEL_TYPE, "E10")
         if (fuel != "EV" && r.len < 150_000) return
-        var a = r.len * 0.35; var b = r.len * 0.75
-        // electric: a charger before the battery gets down to the charge you want to keep (Settings > Fuel), with the shortest
-        // detour, and how much you'll have when you get there. Only when the trip needs one.
+        // Electric: look for a compatible charger only when the trip needs one.
         if (fuel == "EV") {
             val cons = evKwhPerKm(); val batt = evBatteryKwh()
-            val startPct = evNowPct().coerceIn(1, 100); val minPct = prefs.i(PreferenceKeys.EV_MIN_ARRIVE, 20).coerceIn(0, 60)
-            val rangeM = max(0.0, (startPct - minPct) / 100.0 * batt / cons * 1000.0)
-            // Keep the last stop while the battery level changes, even if the trip now fits.
-            if (r.len <= rangeM) return
-            a = max(5_000.0, rangeM * 0.5); b = max(a + 5_000.0, rangeM * 0.92)
-            scope.launch {
+            val late = lateCharge()
+            val plan = if (late) latestPlanFor(r) ?: return else null
+            val progress = plan?.progress ?: 0.0
+            val startPct = plan?.battery?.pct ?: evNowPct().coerceIn(0, 100).toDouble()
+            val minPct = prefs.i(PreferenceKeys.EV_MIN_ARRIVE, 20).coerceIn(0, 60)
+            val perPct = batt / cons * 10.0
+            // Keep the last viable stop while the battery level changes, even if the trip now fits.
+            val reserve = if (late) maxOf(minPct.toDouble(), Plugs.ARRIVE_LOW_PCT) else minPct.toDouble()
+            val window = Plugs.automaticStopWindow(r.len - progress, startPct * perPct, (startPct - reserve).coerceAtLeast(0.0) * perPct, late) ?: return
+            val picked = Plugs.picked(prefs)
+            val a = progress + window.start
+            val b = progress + minOf(window.endInclusive, plan?.battery?.metresToReserve() ?: Double.MAX_VALUE)
+            if (b <= a) return
+            fuelSuggestionJob = scope.launch {
                 val best = withContext(Dispatchers.IO) {
                     try {
                         val out = ArrayList<Nearby>()
@@ -8744,32 +9105,47 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
                             val line = RouteExtras.line(r, a, b, 800.0, 140)
                             try {
                                 for ((n, secs) in TomTomRest.poiAlong(apiKey, "charging", line, 600)) {
-                                    val pr = RouteExtras.project(r, n.place.pos, 3000.0) ?: continue
-                                    out += n.copy(dist = pr.first, detourMin = if (secs >= 0) Math.round(secs / 60.0).toInt() else detour(pr.second), ahead = true)
+                                    val pr = RouteExtras.project(r, n.place.pos, 3000.0, a, b) ?: continue
+                                    out += n.copy(dist = pr.first, detourMin = if (secs >= 0) kotlin.math.ceil(secs / 60.0).toInt() else detour(pr.second),
+                                        ahead = true, chargerOffM = pr.second)
                                 }
                             } catch (e: Exception) { }
                         }
-                        if (out.isEmpty() && online()) {
+                        val saved = savedChargers { pack ->
+                            OfflineChargers.nearRoute(ctx, r, a, b - a, 0.0, pack, ::detour).map { it.copy(dist = it.dist + a) }
+                        }
+                        if (saved.isEmpty() && Plugs.resultQuality(out, picked) < 2 && online()) {
                             val line = RouteExtras.line(r, a, b, 1500.0, 45)
-                            for (n in Overpass.nearbyAlong("charging", line, 900)) {
-                                val pr = RouteExtras.project(r, n.place.pos, 1200.0) ?: continue
-                                if (pr.first in a..b) out += n.copy(dist = pr.first, detourMin = detour(pr.second), ahead = true)
+                            val osm = try { Overpass.nearbyAlong("charging", line, 900) }
+                            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (_: Exception) { emptyList() }
+                            for (n in osm) {
+                                val pr = RouteExtras.project(r, n.place.pos, 1200.0, a, b) ?: continue
+                                out += n.copy(dist = pr.first, detourMin = detour(pr.second), ahead = true, chargerOffM = pr.second)
                             }
                         }
-                        out.filter { it.detourMin >= 0 }.minByOrNull { it.detourMin }?.let { n ->
-                            val arr = Math.round(startPct - n.dist / 1000.0 * cons / batt * 100.0).toInt().coerceAtLeast(0)
+                        val usable = OfflineChargers.mergeWithOnline(out, saved).asSequence().filter { it.detourMin >= 0 }.map { it.copy(dist = it.dist - progress) }
+                        (if (late) Plugs.latestStop(usable, picked, startPct, cons, batt) else Plugs.bestStop(usable, picked))?.let { n ->
+                            val arr = plan?.battery?.arrival(n.dist, n.chargerOffM, n.detourMin * 60.0)?.toInt()
+                                ?: Math.round(Plugs.pctOnArrival(n.dist, startPct, cons, batt)).toInt().coerceAtLeast(0)
                             val mins = Math.round((80 - arr).coerceAtLeast(10) / 100.0 * batt / 50.0 * 60.0).toInt()
                             // how many are free there now, where the operator shares it
                             val freeNow = if (n.chargeId.isNotBlank() && hasKey) TomTomRest.chargingFree(apiKey, n.chargeId)?.let { (f, t) -> " · $f of $t free now" } ?: "" else ""
-                            n.copy(extra = "arrive about $arr% · charge to 80%, about $mins min$freeNow")
+                            n.copy(dist = n.dist + progress, estimatedArrivalPct = arr.takeIf { late },
+                                extra = "arrive about $arr% · charge to 80%, about $mins min$freeNow")
                         }
                     } catch (e: Exception) { null }
                 }
-                if (route === r && best != null) fuelSuggestion = best
+                if (route === r && best != null && prefs.s(PreferenceKeys.FUEL_TYPE, "E10") == "EV" &&
+                    cons == evKwhPerKm() && batt == evBatteryKwh() &&
+                    (if (late) canUseFuelSuggestion(best) else startPct == evNowPct().coerceIn(0, 100).toDouble()) &&
+                    minPct == prefs.i(PreferenceKeys.EV_MIN_ARRIVE, 20).coerceIn(0, 60) && picked == Plugs.picked(prefs) && late == lateCharge())
+                    fuelSuggestion = best
             }
             return
         }
-        scope.launch {
+        val a = r.len * 0.35; val b = r.len * 0.75
+        fuelSuggestionJob = scope.launch {
             val best = withContext(Dispatchers.IO) {
                 try {
                     val out = ArrayList<Nearby>()
@@ -8866,8 +9242,13 @@ class NavEngine(private val ctx: Context, val prefs: Prefs, val map: MapBinding)
             has("food", "eat", "restaurant", "hungry") -> "food"; has("services", "rest stop", "rest area") -> "services"
             has("parking", "car park", "somewhere to park") -> "parking"; else -> null
         }
-        if (kind != null && has("find", "nearest", "look for", "search for", "where", "any ", "need", "show", "cheap", "stop for", "add a stop", "add stop", "near")) {
-            nearbySort = if (has("cheap")) "cheap" else "near"
+        val wantsLateCharger = kind == "charging" && has("latest", "charge late", "as late")
+        if (kind != null && (wantsLateCharger || has("find", "nearest", "look for", "search for", "where", "any ", "need", "show", "cheap", "stop for", "add a stop", "add stop", "near"))) {
+            nearbySort = when {
+                wantsLateCharger -> "late"
+                has("cheap") -> "cheap"
+                else -> "near"
+            }
             if (has("stop") && route != null) stopMode = true
             loadNearby(kind, has("destination", "when i get there"))
             val what = L.t(Overpass.kindLabel(kind)).let { if (L.en) it.lowercase() else it }

@@ -143,9 +143,9 @@ internal fun CarStopsPanel(engine: NavEngine, actions: CarActions, small: Boolea
         // one tap for the usual stops along the route ahead (the list shows each with its detour; the one picked is added as a
         // stop): before, fuel on the way was only under Add a stop > Categories
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val kinds = listOf(
-                Triple("fuel", L.t("Fuel"), Icons.Rounded.LocalGasStation to Color(0xFFEA4335)),
-                Triple("charging", L.t("Charging"), Icons.Rounded.EvStation to Color(0xFF34A853)),
+            val kinds = listOfNotNull(
+                if (engine.hideFuel) null else Triple("fuel", L.t("Fuel"), Icons.Rounded.LocalGasStation to Color(0xFFEA4335)),
+                Triple("charging", L.t(if (engine.isEv) "Charger" else "Charging"), Icons.Rounded.EvStation to Color(0xFF34A853)),
                 Triple("food", L.t("Food"), Icons.Rounded.Restaurant to Color(0xFFF29900)),
                 Triple("coffee", L.t("Coffee"), Icons.Rounded.LocalCafe to Color(0xFFA56BFF)),
             )

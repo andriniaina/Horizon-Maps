@@ -582,33 +582,23 @@ object TomTomRest {
         val d = if (x.has("dist")) x.optDouble("dist", 0.0) else Geo.dist(from, p)
         // chargers: the fastest power and the plug types ("350 kW · CCS, Type 2"), and the id for live availability
         var chargeId = ""
+        val plugs = linkedSetOf<String>()
         if (kind == "charging") {
             chargeId = x.optJSONObject("dataSources")?.optJSONObject("chargingAvailability")?.optString("id").orEmpty()
             val cons = x.optJSONObject("chargingPark")?.optJSONArray("connectors")
             if (cons != null && cons.length() > 0) {
                 var kw = 0.0
-                val types = LinkedHashSet<String>()
                 for (i in 0 until cons.length()) {
                     val cn = cons.optJSONObject(i) ?: continue
                     kw = max(kw, cn.optDouble("ratedPowerKW", 0.0))
-                    plugName(cn.optString("connectorType"))?.let { types += it }
+                    Plugs.of(cn.optString("connectorType"))?.let { plugs += it }
                 }
                 // Preserve the provider/brand collected above for the EV provider filter.
                 if (kw > 0) extra += "${Math.round(kw)} kW"
-                if (types.isNotEmpty()) extra += types.take(3).joinToString(", ")
+                if (plugs.isNotEmpty()) extra += plugs.take(3).joinToString(", ")
             }
         }
-        return Nearby(Place(name, street, p), d, extra.joinToString(" · "), chargeId = chargeId)
-    }
-
-    private fun plugName(t: String): String? = when {
-        t.contains("Combo", true) || t.contains("CCS", true) -> "CCS"
-        t.contains("Chademo", true) -> "CHAdeMO"
-        t.contains("Type2", true) || t.contains("Type 2", true) -> "Type 2"
-        t.contains("Tesla", true) -> "Tesla"
-        t.contains("Type1", true) -> "Type 1"
-        t.isBlank() -> null
-        else -> null
+        return Nearby(Place(name, street, p), d, extra.joinToString(" · "), chargeId = chargeId, plugs = plugs.toList())
     }
 
     /**
